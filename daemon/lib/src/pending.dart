@@ -210,10 +210,12 @@ class PendingManager {
   }
 
   /// Resuelve como cancelados los pendientes de una sesión (se contestaron
-  /// en el terminal o la sesión avanzó).
-  void cancelSession(String sessionId) {
+  /// en el terminal o la sesión avanzó). Los que cumplen [keep] siguen
+  /// abiertos.
+  void cancelSession(String sessionId, {bool Function(Pending p)? keep}) {
     for (final e in _entries.values.toList()) {
-      if (e.pending.sessionId == sessionId) {
+      if (e.pending.sessionId == sessionId &&
+          !(keep?.call(e.pending) ?? false)) {
         _finish(e.pending.requestId, PendingResult(Resolution.cancelled));
       }
     }

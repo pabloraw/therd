@@ -359,6 +359,126 @@ void main() {
     );
   });
 
+  group('permisos de subagentes en segundo plano', () {
+    // Pantalla real: diálogo de un subagente («1 of 3») con el comando en un
+    // recuadro de líneas «│». Se cambia el comando para simular la cola.
+    String screenFor(String cmd) => fixture(
+      'permiso_subagente',
+    ).replaceFirst(RegExp(r'( │ .*\n)+'), ' │ $cmd\n');
+
+    HookEvent fromAgent(String cmd) => HookEvent(
+      name: 'PermissionRequest',
+      sessionId: 's1',
+      paneId: 'w1:p1',
+      toolName: 'Bash',
+      toolInput: {'command': cmd},
+      agentId: 'a1',
+    );
+
+    HookEvent stop() =>
+        HookEvent(name: 'Stop', sessionId: 's1', paneId: 'w1:p1');
+
+    test('el fixture real se reconoce como diálogo de permiso', () {
+      final screen = fixture('permiso_subagente');
+      expect(permissionOptions(screen)!.map((o) => o.label), ['Yes', 'No']);
+      expect(
+        dialogIsFor(
+          Pending(
+            requestId: 'r',
+            sessionId: 's1',
+            kind: PendingKind.permission,
+            toolName: 'Bash',
+            toolInput: const {
+              'command':
+                  'git reset --hard main -q && git log --oneline -1 && pnpm',
+            },
+            createdAt: DateTime.now(),
+          ),
+          screen,
+        ),
+        isTrue,
+      );
+    });
+
+    test('el fin de turno de la sesión principal no los cierra', () async {
+      term.screen = screenFor('git reset --hard main');
+      router.onEvent(fromAgent('git reset --hard main'));
+      final p = await waitPending();
+      router.onEvent(stop());
+      await settle();
+      expect(pendings.byId(p.requestId), isNotNull);
+      expect(store.info('s1')!.status, SessionStatus.blocked);
+      expect(
+        store.itemsOf('s1').whereType<PermissionItem>().single.resolution,
+        isNull,
+      );
+    });
+
+    test('el fin de turno sí cierra los de la sesión principal', () async {
+      router.onEvent(permission());
+      final p = await waitPending();
+      router.onEvent(stop());
+      await settle();
+      expect(pendings.byId(p.requestId), isNull);
+      expect(store.info('s1')!.status, SessionStatus.idle);
+    });
+
+    test('varios a la vez: se abren de uno en uno, cada uno el suyo', () async {
+      term.screen = screenFor('git reset --hard uno');
+      term.nextScreens.addAll([
+        screenFor('git reset --hard dos'),
+        screenFor('git reset --hard tres'),
+      ]);
+      router.onEvent(fromAgent('git reset --hard uno'));
+      router.onEvent(fromAgent('git reset --hard dos'));
+      router.onEvent(fromAgent('git reset --hard tres'));
+      router.onEvent(stop());
+
+      final first = await waitPending();
+      expect(first.toolInput['command'], 'git reset --hard uno');
+      pendings.respondPermission(first.requestId, allow: true);
+      await settle();
+
+      final second = await waitPending();
+      expect(second.toolInput['command'], 'git reset --hard dos');
+      pendings.respondPermission(second.requestId, allow: false);
+      await settle();
+
+      final third = await waitPending();
+      expect(third.toolInput['command'], 'git reset --hard tres');
+      expect(term.sent, [
+        ['1'],
+        ['2'],
+      ]);
+      expect(store.itemsOf('s1').whereType<PermissionItem>(), hasLength(3));
+    });
+
+    test('contestado en el PC: si sale el siguiente, la tarjeta se cierra y '
+        'se abre la nueva', () async {
+      term.screen = screenFor('git reset --hard uno');
+      router.onEvent(fromAgent('git reset --hard uno'));
+      router.onEvent(fromAgent('git reset --hard dos'));
+      final first = await waitPending();
+
+      term.screen = screenFor('git reset --hard dos');
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(pendings.byId(first.requestId), isNull);
+      final second = await waitPending();
+      expect(second.toolInput['command'], 'git reset --hard dos');
+      expect(term.sent, isEmpty);
+    });
+
+    test('no pulsa en un diálogo que ya es de otro permiso', () async {
+      term.screen = screenFor('git reset --hard uno');
+      router.onEvent(fromAgent('git reset --hard uno'));
+      final first = await waitPending();
+      term.screen = screenFor('git reset --hard otro');
+      pendings.respondPermission(first.requestId, allow: true);
+      await settle();
+      expect(term.sent, isEmpty);
+    });
+  });
+
   group('retenido que se libera', () {
     Future<Pending> hold() async {
       final h = await router.hold(permission());

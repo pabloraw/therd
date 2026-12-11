@@ -10,11 +10,18 @@ class FakeTerminal implements TerminalIo {
   String screen;
   final sent = <Object>[];
 
+  /// Pantallas que salen, en orden, tras cada pulsación (el diálogo
+  /// siguiente de la cola de Claude Code).
+  final List<String> nextScreens = [];
+
   @override
   Future<String> readVisible(String pane) async => screen;
 
   @override
-  Future<void> sendKeys(String pane, List<String> keys) async => sent.add(keys);
+  Future<void> sendKeys(String pane, List<String> keys) async {
+    sent.add(keys);
+    if (nextScreens.isNotEmpty) screen = nextScreens.removeAt(0);
+  }
 
   @override
   Future<void> sendText(String pane, String text) async => sent.add(text);

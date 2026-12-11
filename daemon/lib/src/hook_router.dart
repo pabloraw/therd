@@ -69,6 +69,37 @@ class HookRouter implements HookHandler {
   /// requestId de los pendientes respaldados por el terminal.
   final Set<String> _terminalBacked = {};
 
+  /// Hooks retenibles no retenidos que esperan su diálogo, por sesión. Claude
+  /// Code enseña los diálogos de uno en uno («1 of 3»): el siguiente se abre
+  /// al cerrarse el que está en pantalla.
+  final Map<String, List<HookEvent>> _queued = {};
+
+  /// requestId de los pendientes que pidió un subagente. El fin de turno de
+  /// la sesión principal no los cierra: un subagente en segundo plano sigue
+  /// preguntando después.
+  final Set<String> _fromSubagent = {};
+
+  /// requestId de los permisos cuyo diálogo se reconoció en pantalla
+  /// ([dialogIsFor]). Si en su lugar sale otro, se cierran y no se pulsa nada.
+  final Set<String> _identified = {};
+
+  bool _keepOnTurnEnd(Pending p) => _fromSubagent.contains(p.requestId);
+
+  /// Fin de turno o prompt nuevo: se cierra lo de la sesión principal y
+  /// siguen los diálogos de los subagentes.
+  void _endMainTurn(String sid) {
+    pendings.cancelSession(sid, keep: _keepOnTurnEnd);
+    _queued[sid]?.removeWhere((q) => !q.isSubagent);
+  }
+
+  /// Estado tras un fin de turno: si un subagente sigue esperando, bloqueado.
+  void _setIdleUnlessWaiting(String sid) => store.setStatus(
+    sid,
+    pendings.forSession(sid).isEmpty
+        ? SessionStatus.idle
+        : SessionStatus.blocked,
+  );
+
   final SessionStore store;
   final TranscriptHub hub;
   final PendingManager pendings;
@@ -155,7 +186,7 @@ class HookRouter implements HookHandler {
           store.updateMeta(sid, title: title);
         }
       case 'UserPromptSubmit':
-        pendings.cancelSession(sid);
+        _endMainTurn(sid);
         store.setStatus(sid, SessionStatus.working);
         await hub.pollNow(sid);
         final prompt = (e.raw['prompt'] as String? ?? '').trim();
@@ -205,15 +236,15 @@ class HookRouter implements HookHandler {
         if (t == 'permission_prompt') {
           store.setStatus(sid, SessionStatus.blocked);
         } else if (t == 'idle_prompt') {
-          store.setStatus(sid, SessionStatus.idle);
+          _setIdleUnlessWaiting(sid);
         }
       case 'Stop':
         onTurnEnd?.call(sid);
-        pendings.cancelSession(sid);
-        store.setStatus(sid, SessionStatus.idle);
+        _endMainTurn(sid);
+        _setIdleUnlessWaiting(sid);
       case 'StopFailure':
-        pendings.cancelSession(sid);
-        store.setStatus(sid, SessionStatus.idle);
+        _endMainTurn(sid);
+        _setIdleUnlessWaiting(sid);
         final err = e.raw['error'];
         store.ingest(
           sid,
@@ -229,6 +260,7 @@ class HookRouter implements HookHandler {
           ),
         );
       case 'SessionEnd':
+        _queued.remove(sid);
         pendings.cancelSession(sid);
         hub.detach(sid);
         store.removeSession(sid);
@@ -342,27 +374,126 @@ class HookRouter implements HookHandler {
     return false;
   }
 
-  /// Hook retenible que no se retuvo: se confirma el diálogo y se abre.
+  /// Hook retenible que no se retuvo: entra en la cola de su sesión, que
+  /// abre los diálogos de uno en uno según salen en pantalla.
   Future<void> _surfaceFromHook(HookEvent e) async {
     final sid = e.sessionId;
+    if (store.info(sid)?.paneId == null) return;
+    (_queued[sid] ??= []).add(e);
+    await _drain(sid);
+  }
+
+  /// Pendiente mínimo de [e] para compararlo con la pantalla.
+  static Pending _probe(HookEvent e) => Pending(
+    requestId: '',
+    sessionId: e.sessionId,
+    kind: switch (_kindOfEvent(e)) {
+      DialogKind.plan => PendingKind.plan,
+      DialogKind.question => PendingKind.question,
+      DialogKind.permission => PendingKind.permission,
+    },
+    toolInput: e.toolInput,
+    createdAt: DateTime.now(),
+  );
+
+  /// Mira la pantalla hasta ver el diálogo de algún hook de [queue]. Con
+  /// varios en cola se busca el que [dialogIsFor] reconoce; si ninguno
+  /// encaja, el primero cuyo tipo de diálogo está en pantalla (como con uno
+  /// solo). Null si no sale (en modo auto, por ejemplo, el hook llega pero un
+  /// clasificador decide sin preguntar) o si otro pendiente tomó el relevo.
+  Future<HookEvent?> _awaitDialog(
+    String pane,
+    String sid,
+    List<HookEvent> queue,
+  ) async {
+    for (var i = 0; i < confirmAttempts; i++) {
+      if (i > 0) await Future<void>.delayed(terminalPoll);
+      if (pendings.forSession(sid).any((p) => !_keepOnTurnEnd(p))) return null;
+      final String screen;
+      try {
+        screen = await terminal!.readVisible(pane);
+      } on HerdrException catch (err) {
+        Log.warn('No se pudo leer el terminal de $pane: ${err.message}');
+        return null;
+      }
+      final shown = [
+        for (final e in queue)
+          if (dialogShown(_kindOfEvent(e), screen)) e,
+      ];
+      if (shown.isEmpty) continue;
+      for (final e in shown) {
+        if (_kindOfEvent(e) == DialogKind.permission &&
+            dialogIsFor(_probe(e), screen)) {
+          return e;
+        }
+      }
+      // Con varios en cola, un permiso sin reconocer puede ser de otro hook
+      // que tarda en salir: se espera, y solo al final se toma el primero.
+      final last = i == confirmAttempts - 1;
+      if (queue.length == 1 || last) return shown.first;
+    }
+    return null;
+  }
+
+  /// Abre el siguiente diálogo en cola de [sid] si nadie lo vigila ya. Al
+  /// cerrarse, sigue con el resto.
+  Future<void> _drain(String sid) async {
     final pane = store.info(sid)?.paneId;
-    if (pane == null || !_watching.add(sid)) return;
+    final queue = _queued[sid];
+    if (pane == null || queue == null || queue.isEmpty) return;
+    if (!_watching.add(sid)) return;
+    var opened = false;
     try {
+      final e = await _awaitDialog(pane, sid, queue);
+      if (e == null) {
+        // No salió ningún diálogo: lo que queda en cola ya no está esperando.
+        queue.clear();
+        return;
+      }
+      queue.remove(e);
+      opened = true;
       final kind = _kindOfEvent(e);
-      if (!await _confirmDialog(pane, kind, sid)) return;
       final (pending, item) = await _build(e, newRequestId());
+      final id = pending.requestId;
+      if (e.isSubagent) _fromSubagent.add(id);
+      if (kind == DialogKind.permission) {
+        try {
+          if (dialogIsFor(pending, await terminal!.readVisible(pane))) {
+            _identified.add(id);
+          }
+        } on HerdrException {
+          // Sin lectura: se abre sin reconocer, como antes.
+        }
+      }
       final stored = store.upsertPendingItem(sid, item);
-      _itemIds[pending.requestId] = stored?.id ?? item.id;
+      _itemIds[id] = stored?.id ?? item.id;
       store.setStatus(sid, SessionStatus.blocked);
       Log.info(
         'pendiente de terminal ${kind.name} en '
-        '${sid.length > 8 ? sid.substring(0, 8) : sid}',
+        '${sid.length > 8 ? sid.substring(0, 8) : sid}'
+        '${e.isSubagent ? ' (subagente)' : ''}'
+        '${queue.isEmpty ? '' : ', ${queue.length} más en cola'}',
       );
       await _runTerminalPending(pending, pane, kind);
     } finally {
       _watching.remove(sid);
+      if (queue.isEmpty) {
+        if (identical(_queued[sid], queue)) _queued.remove(sid);
+      } else if (opened) {
+        unawaited(
+          _drain(sid).catchError((Object err, StackTrace st) {
+            Log.error('pendiente de terminal', err, st);
+          }),
+        );
+      }
     }
   }
+
+  /// ¿Sigue en pantalla el diálogo de [p]? Si se reconoció al abrirlo, tiene
+  /// que seguir siendo el suyo y no el siguiente de la cola.
+  bool _stillShown(Pending p, DialogKind kind, String screen) =>
+      dialogShown(kind, screen) &&
+      (!_identified.contains(p.requestId) || dialogIsFor(p, screen));
 
   /// Un retenido se liberó o expiró: el diálogo sale en el terminal. Devuelve
   /// false si no se puede vigilar y entonces se cierra como siempre.
@@ -385,6 +516,11 @@ class HookRouter implements HookHandler {
         _closeItem(p0, Resolution.released, null);
       } finally {
         _watching.remove(sid);
+        unawaited(
+          _drain(sid).catchError((Object err, StackTrace st) {
+            Log.error('pendiente de terminal', err, st);
+          }),
+        );
       }
     }());
     return true;
@@ -414,7 +550,7 @@ class HookRouter implements HookHandler {
         await Future<void>.delayed(terminalPoll);
         if (pendings.byId(id) == null) break;
         try {
-          final shown = dialogShown(kind, await io.readVisible(pane));
+          final shown = _stillShown(pending, kind, await io.readVisible(pane));
           misses = shown ? 0 : misses + 1;
         } on HerdrException {
           misses = 2;
@@ -423,7 +559,15 @@ class HookRouter implements HookHandler {
       }
     }());
 
-    await _answerByKeys(pending, pane, kind, await handle.result);
+    // Al contestar se cierra el pendiente (y se olvida) antes de pulsar.
+    final identified = _identified.contains(id);
+    await _answerByKeys(
+      pending,
+      pane,
+      kind,
+      await handle.result,
+      identified: identified,
+    );
   }
 
   /// Pulsa en el terminal la respuesta [r] de la app. Contestar en el PC,
@@ -432,11 +576,17 @@ class HookRouter implements HookHandler {
     Pending pending,
     String pane,
     DialogKind kind,
-    PendingResult r,
-  ) async {
+    PendingResult r, {
+    bool identified = false,
+  }) async {
     final io = terminal!;
     final body = r.body;
     try {
+      if (identified && !dialogIsFor(pending, await io.readVisible(pane))) {
+        // En pantalla está ya el diálogo de otro permiso: no se toca.
+        Log.warn('El diálogo de $pane ya es de otro permiso: no pulso nada');
+        return;
+      }
       switch (r.resolution) {
         case Resolution.allowed || Resolution.denied:
           final decision =
@@ -501,6 +651,7 @@ class HookRouter implements HookHandler {
     final (pending, item) = await _build(e, newRequestId());
     final stored = store.upsertPendingItem(sid, item);
     _itemIds[pending.requestId] = stored?.id ?? item.id;
+    if (e.isSubagent) _fromSubagent.add(pending.requestId);
     store.setStatus(sid, SessionStatus.blocked);
     final handle = pendings.open(pending);
     if (terminal != null && pending.kind != PendingKind.question) {
@@ -648,6 +799,8 @@ class HookRouter implements HookHandler {
   }
 
   void _closeItem(Pending p0, String resolution, Map<String, String>? answers) {
+    _fromSubagent.remove(p0.requestId);
+    _identified.remove(p0.requestId);
     final itemId = _itemIds.remove(p0.requestId);
     if (itemId != null) {
       final ev = (resolution: resolution, answers: answers);
