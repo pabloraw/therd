@@ -54,10 +54,17 @@ List<DialogOption>? _optionsAfter(String screen, Pattern anchor) {
   return out.isEmpty ? null : out;
 }
 
+/// Pie de los diálogos: «Esc to cancel · Tab to amend» hasta 2.1.34x y
+/// «tab to amend · … · esc to cancel» desde 2.1.352. Sin distinguir
+/// mayúsculas, para no depender del orden ni del caso.
+final _escFooter = RegExp(r'esc to cancel', caseSensitive: false);
+
+bool _hasEscFooter(String flat) => _escFooter.hasMatch(flat);
+
 /// Opciones del diálogo de permiso («Do you want to proceed?», «Do you want
 /// to create X?»...). Null si la pantalla no es uno.
 List<DialogOption>? permissionOptions(String screen) {
-  if (!flatten(screen).contains('Esc to cancel')) return null;
+  if (!_hasEscFooter(flatten(screen))) return null;
   final opts = _optionsAfter(screen, RegExp(r'Do you want to\b'));
   if (opts == null || !opts.first.label.startsWith('Yes')) return null;
   if (!opts.any((o) => o.label.startsWith('No'))) return null;
@@ -82,7 +89,7 @@ bool questionDialogShown(String screen) {
   if (flat.contains('Review your answers') && flat.contains('Submit answers')) {
     return true;
   }
-  return flat.contains('Esc to cancel') && flat.contains('Chat about this');
+  return _hasEscFooter(flat) && flat.contains('Chat about this');
 }
 
 /// ¿El diálogo de la pantalla es el de [p]? Sirve para no pulsar teclas en

@@ -49,6 +49,28 @@ void main() {
       );
     });
 
+    test('permiso de Bash en 2.1.352: pie en minúsculas y en otro orden', () {
+      // «tab to amend · ctrl+x r to report unwanted prompt · esc to cancel».
+      final screen = fixture('permiso_bash_2_1_352');
+      final o = permissionOptions(screen)!;
+      expect(o.map((e) => e.label), ['Yes', 'No']);
+      for (final k in DialogKind.values) {
+        expect(dialogShown(k, screen), k == DialogKind.permission);
+      }
+    });
+
+    test('pregunta con el pie nuevo en minúsculas', () {
+      const screen = '''
+ ¿Cuál es tu color favorito?
+ ❯ 1. Rojo
+   2. Verde
+   3. Chat about this
+
+ enter to select · tab/arrow keys to navigate · esc to cancel
+''';
+      expect(questionDialogShown(screen), isTrue);
+    });
+
     test('permiso de escritura, con «No» en la opción 3', () {
       final o = permissionOptions(fixture('permiso_write'))!;
       expect(o.map((e) => e.number), [1, 2, 3]);
@@ -186,6 +208,25 @@ void main() {
         ['Enter'],
       ]);
     });
+
+    test(
+      '2.1.352: denegar con mensaje baja a «No» y comenta con Tab',
+      () async {
+        t.screen = fixture('permiso_bash_2_1_352');
+        await answerPermissionDialog(
+          t,
+          'p',
+          allow: false,
+          message: 'todavía no',
+          pause: Duration.zero,
+        );
+        expect(t.sent, [
+          ['Down', 'Tab'],
+          'todavía no',
+          ['Enter'],
+        ]);
+      },
+    );
 
     test('con «No» en la opción 3 baja dos veces', () async {
       t.screen = fixture('permiso_write');
