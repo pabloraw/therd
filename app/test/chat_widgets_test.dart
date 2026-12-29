@@ -745,6 +745,27 @@ void main() {
     expect(find.bySemanticsLabel('Contexto usado: 42 %'), findsOneWidget);
   });
 
+  testWidgets('el rosco va en naranja desde 50 y en rojo desde 80', (
+    tester,
+  ) async {
+    const c = TherdColors.dark;
+    for (final (used, color) in [
+      (0.49, c.muted),
+      (0.50, c.ctxWarn),
+      (0.79, c.ctxWarn),
+      (0.80, c.ctxFull),
+    ]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildTheme(Brightness.dark),
+          home: ContextRing(used: used),
+        ),
+      );
+      final label = tester.widget<Text>(find.text('${(used * 100).round()}'));
+      expect(label.style!.color, color, reason: '$used');
+    }
+  });
+
   group('hoja del rosco de contexto', () {
     SessionsMessage withContext(SessionStatus status) => SessionsMessage(
       sessions: [

@@ -4,11 +4,12 @@ import 'package:flutter/material.dart';
 
 import 'theme.dart';
 
-/// Desde qué fracción de contexto usado se avisa: falta poco para compactar.
-const double contextWarnAt = 0.70;
+/// Desde qué porcentaje de contexto usado va en naranja y en rojo.
+const int contextWarnAt = 50;
+const int contextFullAt = 80;
 
-/// Rosco con el porcentaje de la ventana de contexto que ocupa la sesión.
-/// Desde [contextWarnAt] se pinta en el color de aviso.
+/// Rosco con lo que lleva la sesión del contexto en el que compacta: naranja
+/// desde [contextWarnAt] y rojo desde [contextFullAt].
 class ContextRing extends StatelessWidget {
   const ContextRing({
     super.key,
@@ -30,7 +31,12 @@ class ContextRing extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.tc;
     final pct = (used * 100).round();
-    final color = used >= contextWarnAt ? c.waitFg : c.muted;
+    // Sobre el número que se lee, para que color y cifra no se contradigan.
+    final color = pct >= contextFullAt
+        ? c.ctxFull
+        : pct >= contextWarnAt
+        ? c.ctxWarn
+        : c.muted;
     return Semantics(
       label: 'Contexto usado: $pct %',
       excludeSemantics: true,

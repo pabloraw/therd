@@ -161,9 +161,15 @@ class _State {
 
 /// Sesiones y sus items en memoria, con seq monotónico por sesión.
 class SessionStore {
-  SessionStore({this.maxItemsPerSession = 3000});
+  SessionStore({
+    this.maxItemsPerSession = 3000,
+    this.windowFor = contextWindowFor,
+  });
 
   final int maxItemsPerSession;
+
+  /// Tokens sobre los que se mide el contexto usado de un modelo.
+  final int Function(String? model, int tokens) windowFor;
   final Map<String, _State> _sessions = {};
   final StreamController<StoreEvent> _events = StreamController.broadcast(
     sync: true,
@@ -357,7 +363,7 @@ class SessionStore {
       final before = s.info;
       s.info = before.copyWith(
         contextTokens: contextTokens,
-        contextWindow: contextWindowFor(before.model, contextTokens),
+        contextWindow: windowFor(before.model, contextTokens),
       );
       // Solo se avisa cuando cambia el porcentaje entero: cada respuesta trae
       // tokens nuevos y no merece una lista de sesiones entera.

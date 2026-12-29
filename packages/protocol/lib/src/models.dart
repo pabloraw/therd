@@ -56,7 +56,8 @@ class SessionInfo {
   /// Tokens que ocupa ahora el contexto (la entrada de la última respuesta).
   final int? contextTokens;
 
-  /// Tamaño de la ventana de contexto del modelo, en tokens.
+  /// Tokens a los que la sesión compacta: la ventana del modelo o, si es
+  /// menor, la de compactación automática.
   final int? contextWindow;
 
   /// Fracción del contexto usada (0 a 1), o null si no se sabe.

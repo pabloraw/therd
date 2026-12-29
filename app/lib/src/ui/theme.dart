@@ -35,6 +35,8 @@ class TherdColors extends ThemeExtension<TherdColors> {
     required this.okFg,
     required this.addFg,
     required this.delFg,
+    required this.ctxWarn,
+    required this.ctxFull,
   });
 
   /// Fondo de pantalla.
@@ -74,6 +76,10 @@ class TherdColors extends ThemeExtension<TherdColors> {
   final Color addFg;
   final Color delFg;
 
+  /// Rosco de contexto: naranja a medias, rojo cerca de compactar.
+  final Color ctxWarn;
+  final Color ctxFull;
+
   // Fondos tenues: el color del punto al 13–15 %.
   Color get waitSoft => kDotWait.withValues(alpha: 0.14);
   Color get unreadSoft => kDotUnread.withValues(alpha: 0.13);
@@ -102,6 +108,8 @@ class TherdColors extends ThemeExtension<TherdColors> {
     okFg: Color(0xFF8FCBA4),
     addFg: Color(0xFFA6D9B5),
     delFg: Color(0xFFEFA59C),
+    ctxWarn: Color(0xFFEFA050),
+    ctxFull: Color(0xFFF06A5E),
   );
 
   static const light = TherdColors(
@@ -120,6 +128,8 @@ class TherdColors extends ThemeExtension<TherdColors> {
     okFg: Color(0xFF2F7A4B),
     addFg: Color(0xFF2F6B42),
     delFg: Color(0xFF8F3128),
+    ctxWarn: Color(0xFFB05A0A),
+    ctxFull: Color(0xFFB3261E),
   );
 
   @override

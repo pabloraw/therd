@@ -6,6 +6,7 @@ import 'package:therd_protocol/protocol.dart';
 
 import 'app_server.dart';
 import 'claude_sessions.dart';
+import 'compact_window.dart';
 import 'config.dart';
 import 'herdr_client.dart';
 import 'hook_router.dart';
@@ -51,7 +52,9 @@ class Daemon {
   final ClaudeSessions claudeSessions;
   final Worktrees worktrees;
 
-  late final SessionStore store = SessionStore();
+  late final SessionStore store = SessionStore(
+    windowFor: CompactWindows(paths.settingsFile).windowFor,
+  );
   late final TranscriptHub hub = TranscriptHub(store, images: images);
   late final PendingManager pendings = PendingManager(
     timeout: config.pendingTimeout,
