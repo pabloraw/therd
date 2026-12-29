@@ -9,6 +9,7 @@ import 'package:therd_daemon/src/images.dart';
 import 'package:therd_daemon/src/pending.dart';
 import 'package:therd_daemon/src/session_store.dart';
 import 'package:therd_daemon/src/uploads.dart';
+import 'package:therd_daemon/src/worktrees.dart';
 import 'package:therd_protocol/protocol.dart';
 
 import 'support.dart';
@@ -53,6 +54,7 @@ void main() {
     tmp = makeTemp('app');
     fake = FakeHerdr('${tmp.path}/h.sock');
     await fake.start();
+    fake.add(terminalJson('t1'));
     herdr = HerdrClient(fake.path, requestTimeout: const Duration(seconds: 2));
     store = SessionStore();
     pendings = PendingManager(timeout: const Duration(seconds: 30));
@@ -64,13 +66,18 @@ void main() {
       port: 0,
       authTimeout: const Duration(milliseconds: 300),
       interruptDelay: const Duration(milliseconds: 10),
+      closeTimeout: const Duration(milliseconds: 500),
+      // Sin el HOME real: los worktrees de prueba van a la carpeta temporal.
+      worktrees: Worktrees(
+        env: {'HOME': tmp.path, 'PATH': Platform.environment['PATH']!},
+      ),
       uploads: Uploads('${tmp.path}/therd/uploads'),
       images: ImageStore('${tmp.path}/images'),
     );
     await app.start();
     store.upsertSession(
       's1',
-      paneId: 'w1:p1',
+      paneId: 't1',
       cwd: '/tmp/p',
       herdrTitle: 'Tarea',
       fromHerdr: true,
@@ -244,7 +251,7 @@ void main() {
     c.send(const SubscribeMessage(sessionId: 's1'));
     await c.next<BacklogMessage>();
     store.removeSession('s1');
-    store.upsertSession('s1', paneId: 'w1:p1', cwd: '/tmp/p', fromHerdr: true);
+    store.upsertSession('s1', paneId: 't1', cwd: '/tmp/p', fromHerdr: true);
     c.send(const PingMessage());
     await c.next<PongMessage>();
     c.messages.clear();
@@ -282,38 +289,46 @@ void main() {
     expect(ss.sessions.map((s) => s.sessionId), containsAll(['s1', 's2']));
   });
 
-  test(
-    'prompt: agent.prompt con pane y texto; agent_blocked da error legible',
-    () async {
-      fake.handlers['agent.prompt'] = (req) => {
-        'result': {'type': 'ok'},
-      };
-      final c = await connect();
-      await c.next<HelloMessage>();
-      c.send(const PromptMessage(sessionId: 's1', text: 'hola'));
-      await waitFor(
-        () => fake.requests.any((r) => r['method'] == 'agent.prompt'),
-        what: 'prompt',
-      );
-      expect(fake.requests.last['params'], {'target': 'w1:p1', 'text': 'hola'});
+  test('prompt: terminal.send sin force; blocked da error legible', () async {
+    final c = await connect();
+    await c.next<HelloMessage>();
+    c.send(const PromptMessage(sessionId: 's1', text: 'hola'));
+    await waitFor(() => fake.methods.contains('terminal.send'), what: 'prompt');
+    expect(fake.paramsOf('terminal.send').single, {
+      'terminal': 't1',
+      'text': 'hola',
+    });
 
-      fake.handlers['agent.prompt'] = (_) => {
-        'error': {'code': 'agent_blocked', 'message': 'blocked'},
-      };
-      c.send(const PromptMessage(sessionId: 's1', text: 'otra'));
-      final e = await c.next<ErrorMessage>();
-      expect(e.code, ErrorCode.agentBlocked);
-      expect(e.message, contains('terminal'));
+    fake.handlers['terminal.send'] = (_) => FakeHerdr.error('blocked');
+    c.send(const PromptMessage(sessionId: 's1', text: 'otra'));
+    final e = await c.next<ErrorMessage>();
+    expect(e.code, ErrorCode.agentBlocked);
+    expect(e.message, contains('terminal'));
 
-      c.send(const PromptMessage(sessionId: 'nope', text: 'x'));
-      expect((await c.next<ErrorMessage>()).code, ErrorCode.unknownSession);
-    },
-  );
+    c.send(const PromptMessage(sessionId: 'nope', text: 'x'));
+    expect((await c.next<ErrorMessage>()).code, ErrorCode.unknownSession);
+  });
+
+  test('prompt con Claude fuera de primer plano no escribe nada', () async {
+    fake.add(terminalJson('t1', status: null));
+    final c = await connect();
+    await c.next<HelloMessage>();
+    c.send(const PromptMessage(sessionId: 's1', text: 'rm -rf /'));
+    final e = await c.next<ErrorMessage>();
+    expect(e.code, ErrorCode.badRequest);
+    expect(e.message, contains('primer plano'));
+    expect(fake.methods, isNot(contains('terminal.send')));
+  });
+
+  test('prompt a una terminal que ya no existe: unknown_session', () async {
+    fake.terminals.clear();
+    final c = await connect();
+    await c.next<HelloMessage>();
+    c.send(const PromptMessage(sessionId: 's1', text: 'hola'));
+    expect((await c.next<ErrorMessage>()).code, ErrorCode.unknownSession);
+  });
 
   test('prompt con imagen: se guarda y su ruta va en el texto', () async {
-    fake.handlers['agent.prompt'] = (req) => {
-      'result': {'type': 'ok'},
-    };
     final c = await connect();
     await c.next<HelloMessage>();
     final png = [0x89, 0x50, 0x4e, 0x47, 1, 2, 3];
@@ -324,11 +339,8 @@ void main() {
         images: [PromptImage(mime: 'image/png', data: base64.encode(png))],
       ),
     );
-    await waitFor(
-      () => fake.requests.any((r) => r['method'] == 'agent.prompt'),
-      what: 'prompt',
-    );
-    final text = fake.requests.last['params']['text'] as String;
+    await waitFor(() => fake.methods.contains('terminal.send'), what: 'prompt');
+    final text = fake.paramsOf('terminal.send').single['text'] as String;
     final path = text.split('\n').last;
     expect(text, startsWith('mira esto\n\n/'));
     expect(path, endsWith('.png'));
@@ -383,10 +395,7 @@ void main() {
     await fake.start();
   });
 
-  test('interrupt: send_keys Escape; con pendiente lo libera antes', () async {
-    fake.handlers['agent.send_keys'] = (_) => {
-      'result': {'type': 'ok'},
-    };
+  test('interrupt: Escape; con pendiente lo libera antes', () async {
     final c = await connect();
     await c.next<HelloMessage>();
     final h = pendings.open(
@@ -402,12 +411,9 @@ void main() {
     c.send(const InterruptMessage(sessionId: 's1'));
     final res = await h.result;
     expect(res.resolution, Resolution.released);
-    await waitFor(
-      () => fake.requests.any((r) => r['method'] == 'agent.send_keys'),
-      what: 'escape',
-    );
-    expect(fake.requests.last['params'], {
-      'target': 'w1:p1',
+    await waitFor(() => fake.methods.contains('terminal.keys'), what: 'escape');
+    expect(fake.paramsOf('terminal.keys').single, {
+      'terminal': 't1',
       'keys': ['Escape'],
     });
   });
@@ -499,115 +505,149 @@ void main() {
   });
 
   group('abrir y cerrar', () {
+    late String repo;
+    late String linked;
+
+    void git(String dir, List<String> args) {
+      final r = Process.runSync('git', [
+        '-C',
+        dir,
+        '-c',
+        'user.name=t',
+        '-c',
+        'user.email=t@t',
+        '-c',
+        'commit.gpgsign=false',
+        ...args,
+      ]);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+    }
+
     setUp(() {
+      repo = '${Directory(tmp.path).resolveSymbolicLinksSync()}/repo';
+      linked = '${repo}_a';
+      Directory(repo).createSync();
+      git(repo, ['init', '-q', '-b', 'main']);
+      git(repo, ['commit', '-q', '--allow-empty', '-m', 'uno']);
+      git(repo, ['worktree', 'add', '-q', '-b', 'feat/a', linked]);
       store.setWorkspaces(const [
-        WorkspaceInfo(workspaceId: 'w1', repoName: 'repo', branch: 'main'),
+        WorkspaceInfo(workspaceId: 'sp1', repoName: 'repo', branch: 'main'),
         WorkspaceInfo(
-          workspaceId: 'w2',
+          workspaceId: 'sp2',
           branch: 'feat/a',
           isLinkedWorktree: true,
-          parentWorkspaceId: 'w1',
+          parentWorkspaceId: 'sp1',
         ),
       ]);
-      fake.handlers['agent.start'] = (_) => {
-        'result': {'type': 'agent_started'},
-      };
-      fake.handlers['agent.prompt'] = (_) => {
-        'result': {'type': 'ok'},
-      };
+      fake.add(terminalJson('t1', cwd: repo));
+      fake.add(terminalJson('t2', cwd: linked, space: 'sp2'));
+      fake.add(terminalJson('t3', cwd: linked, space: 'sp2', status: null));
     });
 
-    List<String> methods() => [
-      for (final r in fake.requests)
-        if (r['method'] != 'events.subscribe') r['method'] as String,
-    ];
-
-    test('nueva sesión: tab en el workspace, Claude y prompt', () async {
-      fake.handlers['tab.create'] = (_) => {
-        'result': {
-          'type': 'tab_created',
-          'root_pane': {'pane_id': 'w1:p9'},
-        },
-      };
+    Future<Conn> ready() async {
       final c = await connect();
       await c.next<HelloMessage>();
+      return c;
+    }
+
+    test('nueva sesión: tab en el workspace, Claude y prompt', () async {
+      final c = await ready();
       c.send(
-        const OpenSessionMessage(opId: 'o1', workspaceId: 'w1', prompt: 'Hola'),
+        const OpenSessionMessage(
+          opId: 'o1',
+          workspaceId: 'sp1',
+          prompt: 'Hola',
+        ),
       );
       final ok = await c.next<SessionOpenedMessage>();
       expect(ok.opId, 'o1');
-      expect(ok.paneId, 'w1:p9');
-      expect(ok.workspaceId, 'w1');
+      expect(ok.paneId, 'tn1');
+      expect(ok.workspaceId, 'sp1');
       await waitFor(
-        () => methods().contains('agent.prompt'),
+        () => fake.methods.contains('terminal.send'),
         what: 'prompt inicial',
       );
-      expect(methods(), ['tab.create', 'agent.start', 'agent.prompt']);
-      final req = {for (final r in fake.requests) r['method']: r['params']};
-      expect(req['tab.create'], {'workspace_id': 'w1', 'focus': false});
-      expect((req['agent.start'] as Map)['pane_id'], 'w1:p9');
-      expect(req['agent.prompt'], {'target': 'w1:p9', 'text': 'Hola'});
+      final run = fake.paramsOf('terminal.run').single;
+      expect(run['cwd'], repo);
+      expect((run['labels'] as Map)['herdr.space'], 'sp1');
+      expect(fake.paramsOf('terminal.send').single, {
+        'terminal': 'tn1',
+        'text': 'Hola',
+      });
     });
 
-    test('nueva sesión en worktree: worktree.create con rama y base', () async {
-      fake.handlers['worktree.create'] = (_) => {
-        'result': {
-          'type': 'worktree_created',
-          'workspace': {'workspace_id': 'w3'},
-          'root_pane': {'pane_id': 'w3:p1'},
-        },
-      };
-      final c = await connect();
-      await c.next<HelloMessage>();
+    test('nueva sesión en worktree: rama nueva y space nuevo', () async {
+      final c = await ready();
       c.send(
         const OpenSessionMessage(
           opId: 'o2',
-          workspaceId: 'w1',
+          workspaceId: 'sp1',
           branch: 'feat/b',
           base: 'main',
         ),
       );
       final ok = await c.next<SessionOpenedMessage>();
-      expect(ok.workspaceId, 'w3');
-      expect(ok.paneId, 'w3:p1');
-      final wt = fake.requests.firstWhere(
-        (r) => r['method'] == 'worktree.create',
+      expect(ok.workspaceId, matches(r'^sp[0-9a-f]{32}$'));
+      final run = fake.paramsOf('terminal.run').single;
+      final cwd = run['cwd'] as String;
+      expect(cwd, endsWith('/.herdr/worktrees/repo/feat-b'));
+      expect(Directory(cwd).existsSync(), isTrue);
+      expect((run['labels'] as Map)['herdr.space'], ok.workspaceId);
+      expect(fake.methods, isNot(contains('terminal.send')));
+    });
+
+    test('si la rama ya existe con base, no se abre nada', () async {
+      final c = await ready();
+      c.send(
+        const OpenSessionMessage(
+          opId: 'o2',
+          workspaceId: 'sp1',
+          branch: 'feat/a',
+          base: 'main',
+        ),
       );
-      expect(wt['params'], {
-        'workspace_id': 'w1',
-        'branch': 'feat/b',
-        'base': 'main',
-        'focus': false,
-      });
-      expect(methods(), isNot(contains('agent.prompt')));
+      final e = await c.next<ErrorMessage>();
+      expect(e.code, ErrorCode.actionFailed);
+      expect(e.requestId, 'o2');
+      expect(fake.methods, isNot(contains('terminal.run')));
     });
 
     test('si Claude no arranca se cierra la tab y llega el error', () async {
-      fake.handlers['tab.create'] = (_) => {
-        'result': {
-          'type': 'tab_created',
-          'root_pane': {'pane_id': 'w1:p9'},
-        },
-      };
-      fake.handlers['agent.start'] = (_) => {
-        'error': {'code': 'agent_start_failed', 'message': 'no arrancó'},
-      };
-      fake.handlers['pane.close'] = (_) => {
-        'result': {'type': 'ok'},
-      };
-      final c = await connect();
-      await c.next<HelloMessage>();
-      c.send(const OpenSessionMessage(opId: 'o3', workspaceId: 'w1'));
+      fake.handlers['terminal.get'] = (_) => FakeHerdr.error('finished');
+      final c = await ready();
+      c.send(const OpenSessionMessage(opId: 'o3', workspaceId: 'sp1'));
       final e = await c.next<ErrorMessage>();
       expect(e.code, ErrorCode.actionFailed);
       expect(e.requestId, 'o3');
-      expect(e.message, contains('no arrancó'));
-      await waitFor(() => methods().contains('pane.close'), what: 'cierre');
+      expect(e.message, contains('ya no existe'));
+      await waitFor(
+        () => fake.methods.contains('terminal.kill'),
+        what: 'cierre',
+      );
+    });
+
+    test('con un diálogo al arrancar la terminal se queda', () async {
+      fake.handlers['terminal.get'] = (_) => {
+        'result': terminalJson('tn1', status: 'blocked'),
+      };
+      final c = await ready();
+      c.send(
+        const OpenSessionMessage(
+          opId: 'o3',
+          workspaceId: 'sp1',
+          prompt: 'Hola',
+        ),
+      );
+      final e = await c.next<ErrorMessage>();
+      expect(e.requestId, 'o3');
+      expect(e.message, contains('no se ha enviado'));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(fake.methods, isNot(contains('terminal.kill')));
+      expect(fake.methods, isNot(contains('terminal.send')));
     });
 
     test('workspace desconocido o rama con espacios: bad_request', () async {
-      final c = await connect();
-      await c.next<HelloMessage>();
+      final c = await ready();
       c.send(const OpenSessionMessage(opId: 'o4', workspaceId: 'nope'));
       var e = await c.next<ErrorMessage>();
       expect(e.code, ErrorCode.badRequest);
@@ -615,47 +655,111 @@ void main() {
       c.send(
         const OpenSessionMessage(
           opId: 'o5',
-          workspaceId: 'w1',
+          workspaceId: 'sp1',
           branch: 'mi rama',
         ),
       );
       e = await c.next<ErrorMessage>();
       expect(e.requestId, 'o5');
-      expect(methods(), isEmpty);
+      expect(fake.methods, isEmpty);
     });
 
-    test('cerrar sesión cierra su pane', () async {
-      fake.handlers['pane.close'] = (_) => {
-        'result': {'type': 'ok'},
-      };
-      final c = await connect();
-      await c.next<HelloMessage>();
+    test('cerrar sesión cierra su terminal', () async {
+      final c = await ready();
       c.send(const CloseSessionMessage(sessionId: 's1'));
-      await waitFor(() => methods().contains('pane.close'), what: 'cierre');
-      expect(fake.requests.last['params'], {'pane_id': 'w1:p1'});
+      await waitFor(
+        () => fake.methods.contains('terminal.kill'),
+        what: 'cierre',
+      );
+      expect(fake.paramsOf('terminal.kill').single, {'terminal': 't1'});
+      // Ya cerrada: no es un error.
+      fake.handlers['terminal.kill'] = (_) => FakeHerdr.error('finished');
+      c.send(const CloseSessionMessage(sessionId: 's1'));
+      c.send(const PingMessage());
+      await waitFor(
+        () => fake.paramsOf('terminal.kill').length == 2,
+        what: 'segundo cierre',
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(c.messages.whereType<ErrorMessage>(), isEmpty);
     });
 
-    test('quitar worktree: solo enlazados y nunca forzado', () async {
-      fake.handlers['worktree.remove'] = (_) => {
-        'error': {
-          'code': 'git_failed',
-          'message': "'x' contains modified or untracked files, use --force",
-        },
-      };
-      final c = await connect();
-      await c.next<HelloMessage>();
-      c.send(const RemoveWorktreeMessage(workspaceId: 'w1'));
-      expect((await c.next<ErrorMessage>()).code, ErrorCode.badRequest);
-      expect(methods(), isEmpty);
+    Future<ErrorMessage> removeFails(String workspaceId) async {
+      final c = await ready();
+      c.send(RemoveWorktreeMessage(workspaceId: workspaceId));
+      return c.next<ErrorMessage>();
+    }
 
-      c.send(const RemoveWorktreeMessage(workspaceId: 'w2'));
-      final e = await c.next<ErrorMessage>();
+    test('quitar worktree: solo enlazados', () async {
+      expect((await removeFails('sp1')).code, ErrorCode.badRequest);
+      expect(fake.methods, isEmpty);
+    });
+
+    test('quitar worktree: cierra sus terminales y lo borra', () async {
+      final c = await ready();
+      c.send(const RemoveWorktreeMessage(workspaceId: 'sp2'));
+      await waitFor(
+        () => !Directory(linked).existsSync(),
+        what: 'worktree quitado',
+      );
+      expect(
+        fake.paramsOf('terminal.kill').map((p) => p['terminal']),
+        unorderedEquals(['t2', 't3']),
+      );
+      expect(c.messages.whereType<ErrorMessage>(), isEmpty);
+    });
+
+    test('quitar worktree sucio: no cierra nada', () async {
+      File('$linked/nuevo.txt').writeAsStringSync('x');
+      final e = await removeFails('sp2');
       expect(e.code, ErrorCode.actionFailed);
+      expect(e.requestId, 'sp2');
       expect(e.message, contains('sin commitear'));
-      expect(fake.requests.last['params'], {
-        'workspace_id': 'w2',
-        'force': false,
-      });
+      expect(fake.methods, isNot(contains('terminal.kill')));
+      expect(Directory(linked).existsSync(), isTrue);
+    });
+
+    test('quitar worktree con terminales ajenas dentro: se niega', () async {
+      Directory('$linked/sub').createSync();
+      fake.add(
+        terminalJson(
+          't4',
+          cwd: repo,
+          foregroundCwd: '$linked/sub',
+          space: null,
+          status: null,
+        ),
+      );
+      final e = await removeFails('sp2');
+      expect(e.code, ErrorCode.actionFailed);
+      expect(e.message, contains('otras terminales'));
+      expect(fake.methods, isNot(contains('terminal.kill')));
+      expect(Directory(linked).existsSync(), isTrue);
+    });
+
+    test('quitar worktree bloqueado: no cierra nada', () async {
+      git(repo, ['worktree', 'lock', linked]);
+      final e = await removeFails('sp2');
+      expect(e.message, contains('bloqueado'));
+      expect(fake.methods, isNot(contains('terminal.kill')));
+    });
+
+    test('quitar worktree: si el workspace tiene terminales fuera, no cierra '
+        'nada', () async {
+      fake.add(
+        terminalJson('t5', cwd: repo, space: 'sp2', tab: 'tb9', status: null),
+      );
+      final e = await removeFails('sp2');
+      expect(e.message, contains('fuera del worktree'));
+      expect(fake.methods, isNot(contains('terminal.kill')));
+      expect(Directory(linked).existsSync(), isTrue);
+    });
+
+    test('quitar worktree: si las terminales no mueren, se queda', () async {
+      fake.handlers['terminal.kill'] = (_) => {'result': <String, dynamic>{}};
+      final e = await removeFails('sp2');
+      expect(e.message, contains('cerrarse'));
+      expect(Directory(linked).existsSync(), isTrue);
     });
   });
 }

@@ -13,6 +13,9 @@ import 'herdr_client.dart';
 ///   multiSelect solo la marca o desmarca).
 /// - En un permiso, `Tab` sobre una opción abre el campo de comentario de esa
 ///   opción; con el texto y `Enter` se manda como feedback.
+/// - El texto se manda con `submitText`, que lo pega y pulsa `Enter`. Antes se
+///   comprueba que el cursor está en la fila que lo espera: en cualquier otra,
+///   ese `Enter` la elegiría (y en un permiso lo aprobaría).
 /// - Los números cambian según el diálogo («Yes, and switch to auto mode» solo
 ///   aparece a veces), así que se leen de la pantalla y no se fijan.
 enum DialogKind { permission, question, plan }
@@ -84,12 +87,63 @@ List<DialogOption>? planOptions(String screen) {
 
 /// Diálogo de `AskUserQuestion`: la pregunta en curso o la revisión final.
 bool questionDialogShown(String screen) {
-  final flat = flatten(screen);
   // La revisión final no lleva el pie «Esc to cancel».
-  if (flat.contains('Review your answers') && flat.contains('Submit answers')) {
-    return true;
+  if (_reviewShown(screen)) return true;
+  final flat = flatten(screen);
+  if (!_hasEscFooter(flat)) return false;
+  // Hasta 2.1.35x las preguntas llevaban «Chat about this».
+  return flat.contains('Chat about this') || _navigableQuestion(screen);
+}
+
+/// Pestañas de la revisión desde 2.1.358, que ya no lleva «Review your
+/// answers»: «Ask  Talla ✔   Extras ✔   Submit».
+final _reviewTabs = RegExp(r'^\s*Ask\s.*\sSubmit\s*$', multiLine: true);
+
+/// La revisión tiene que ser lo último de la pantalla: esas frases citadas en
+/// la conversación no cuentan, que el «1» acabaría en el prompt o aprobando
+/// otro permiso.
+bool _reviewShown(String screen) {
+  if (!flatten(screen).contains('Review your answers') &&
+      !_reviewTabs.hasMatch(screen)) {
+    return false;
   }
-  return _hasEscFooter(flat) && flat.contains('Chat about this');
+  final lines = [
+    for (final l in screen.split('\n'))
+      if (l.trim().isNotEmpty) l,
+  ];
+  // Por si lleva pie, como las preguntas.
+  while (lines.isNotEmpty &&
+      (_hasEscFooter(lines.last) || lines.last.contains('to navigate'))) {
+    lines.removeLast();
+  }
+  return lines.length >= 2 &&
+      RegExp(r'^\s*(?:[❯>]\s*)?2\.\s+Cancel\s*$').hasMatch(lines.last) &&
+      RegExp(
+        r'^\s*(?:[❯>]\s*)?1\.\s+Submit answers\s*$',
+      ).hasMatch(lines[lines.length - 2]);
+}
+
+/// Pie de las preguntas desde 2.1.358: «↑/↓ to navigate · enter to select ·
+/// esc to cancel» (en multiSelect, «space to toggle» o «enter to confirm»).
+final _questionFooter = RegExp(
+  r'to navigate\b.*(enter to select|space to toggle|enter to confirm)|'
+  r'(enter to select|space to toggle|enter to confirm)\b.*to navigate',
+  caseSensitive: false,
+);
+
+/// Cabecera «Ask · …», la fila de texto libre o una casilla: sin alguna de
+/// ellas, ese pie podría ser de otro menú de Claude Code.
+final _questionMark = RegExp(
+  r'^\s*Ask · |^\s*(?:[❯>]\s*)?\d+\.\s+(?:\[.\]|Type something)',
+  multiLine: true,
+);
+
+bool _navigableQuestion(String screen) {
+  final lines = screen.split('\n').where((l) => l.trim().isNotEmpty).toList();
+  // Solo el final: el pie se parte si el terminal es estrecho.
+  final tail = lines.skip(lines.length > 3 ? lines.length - 3 : 0).join('\n');
+  return _questionFooter.hasMatch(flatten(tail)) &&
+      _questionMark.hasMatch(screen);
 }
 
 /// ¿El diálogo de la pantalla es el de [p]? Sirve para no pulsar teclas en
@@ -131,8 +185,61 @@ bool dialogShown(DialogKind kind, String screen) => switch (kind) {
 
 String _oneLine(String s) => s.replaceAll(RegExp(r'\s*\n\s*'), ' ').trim();
 
+/// Fila con el cursor: una opción numerada o el botón de una multiSelect.
+final _cursorRow = RegExp(r'^\s*❯\s*(\d+\.\s.*|Submit\b.*|Next\b.*)$');
+
+/// La última de la pantalla, sin el cursor.
+String? _cursorLine(String screen) {
+  String? out;
+  for (final line in screen.split('\n')) {
+    out = _cursorRow.firstMatch(line)?.group(1)?.trimRight() ?? out;
+  }
+  return out;
+}
+
+/// Veces que se mira la pantalla esperando a que Claude Code repinte.
+const _repaintAttempts = 5;
+
+/// Espera a que el cursor quede en una fila que case con [row]. False si no
+/// llega: entonces no se puede mandar texto ni `Enter`.
+Future<bool> _awaitCursor(
+  TerminalIo io,
+  String pane,
+  RegExp row,
+  Duration pause,
+) async {
+  for (var i = 0; i < _repaintAttempts; i++) {
+    await Future<void>.delayed(pause);
+    final line = _cursorLine(await io.readVisible(pane));
+    if (line != null && row.hasMatch(line)) return true;
+  }
+  return false;
+}
+
+/// [_awaitCursor] y, sin nadie tecleando, comprobar otra vez: mientras se
+/// esperaba la persona puede haber movido el cursor o contestado.
+Future<bool> _settledCursor(
+  TerminalIo io,
+  String pane,
+  RegExp row,
+  Duration pause, [
+  bool Function(String screen)? expect,
+]) async {
+  if (!await _awaitCursor(io, pane, row, pause)) return false;
+  await io.awaitQuiet(pane);
+  final screen = await io.readVisible(pane);
+  final line = _cursorLine(screen);
+  return line != null &&
+      row.hasMatch(line) &&
+      (expect == null || expect(screen));
+}
+
+/// El campo de texto de una opción: con el cursor en él, un número se escribe.
+final _textRow = RegExp(r'^\d+\.\s+(No, and tell Claude|Tell Claude)');
+
 /// Teclas para contestar un permiso. Devuelve false (sin pulsar nada) si el
-/// diálogo ya no está en pantalla.
+/// diálogo ya no está en pantalla, y también si al denegar con mensaje no se
+/// llega a ver abierta la fila «No»: el texto no se manda.
 ///
 /// - Permitir: la primera opción («Yes»).
 /// - Permitir siempre: la primera opción «Yes, and ...» que no sea cambiar a
@@ -144,11 +251,17 @@ Future<bool> answerPermissionDialog(
   required bool allow,
   bool always = false,
   String? message,
+  bool Function(String screen)? expect,
   Duration pause = const Duration(milliseconds: 150),
 }) async {
-  final opts = permissionOptions(await io.readVisible(pane));
-  if (opts == null) return false;
+  await io.awaitQuiet(pane);
+  final screen = await io.readVisible(pane);
+  final opts = permissionOptions(screen);
+  if (opts == null || (expect != null && !expect(screen))) return false;
+  final cursor = _cursorLine(screen) ?? '';
+  final typing = _textRow.hasMatch(cursor);
   if (allow) {
+    if (typing) return false;
     var target = opts.first;
     if (always) {
       target = opts
@@ -164,16 +277,23 @@ Future<bool> answerPermissionDialog(
   final no = opts.lastWhere((o) => o.label.startsWith('No'));
   final text = _oneLine(message ?? '');
   if (text.isEmpty) {
+    if (typing) return false;
     await io.sendKeys(pane, ['${no.number}']);
     return true;
   }
-  // El cursor empieza en la primera opción: se baja hasta «No», `Tab` abre
-  // el comentario y `Enter` lo manda.
-  await io.sendKeys(pane, [for (var i = 1; i < no.number; i++) 'Down', 'Tab']);
-  await Future<void>.delayed(pause);
-  await io.sendText(pane, text);
-  await Future<void>.delayed(pause);
-  await io.sendKeys(pane, ['Enter']);
+  final open = RegExp('^${no.number}\\.\\s+No, and tell Claude');
+  // El cursor suele estar en la primera opción: se baja hasta «No» y `Tab`
+  // abre el comentario. De un intento anterior puede haber quedado ya abierto.
+  if (!open.hasMatch(cursor)) {
+    final at = int.tryParse(cursor.split('.').first) ?? 1;
+    await io.sendKeys(pane, [
+      for (var i = at; i < no.number; i++) 'Down',
+      for (var i = at; i > no.number; i--) 'Up',
+      'Tab',
+    ]);
+  }
+  if (!await _settledCursor(io, pane, open, pause, expect)) return false;
+  await io.submitText(pane, text);
   return true;
 }
 
@@ -184,6 +304,9 @@ Future<bool> answerPermissionDialog(
 ///   «siempre».
 /// - Rechazar: `Escape`; con mensaje, la opción «Tell Claude what to change»
 ///   y el texto.
+///
+/// Devuelve false si el diálogo ya no está o si, con mensaje, el cursor no
+/// queda en esa opción.
 Future<bool> answerPlanDialog(
   TerminalIo io,
   String pane, {
@@ -192,9 +315,13 @@ Future<bool> answerPlanDialog(
   String? message,
   Duration pause = const Duration(milliseconds: 150),
 }) async {
-  final opts = planOptions(await io.readVisible(pane));
+  await io.awaitQuiet(pane);
+  final screen = await io.readVisible(pane);
+  final opts = planOptions(screen);
   if (opts == null) return false;
+  final cursor = _cursorLine(screen) ?? '';
   if (allow) {
+    if (_textRow.hasMatch(cursor)) return false;
     final manual = opts.where((o) => o.label.contains('manually approve'));
     final target = always || manual.isEmpty ? opts.first : manual.first;
     await io.sendKeys(pane, ['${target.number}']);
@@ -209,11 +336,12 @@ Future<bool> answerPlanDialog(
     (o) => o.label.startsWith('Tell Claude'),
     orElse: () => opts.last,
   );
-  await io.sendKeys(pane, ['${feedback.number}']);
-  await Future<void>.delayed(pause);
-  await io.sendText(pane, text);
-  await Future<void>.delayed(pause);
-  await io.sendKeys(pane, ['Enter']);
+  final row = RegExp('^${feedback.number}\\.\\s+Tell Claude');
+  if (!row.hasMatch(cursor)) {
+    await io.sendKeys(pane, ['${feedback.number}']);
+  }
+  if (!await _settledCursor(io, pane, row, pause)) return false;
+  await io.submitText(pane, text);
   return true;
 }
 
@@ -261,16 +389,16 @@ bool canAnswerByKeys(List<QuestionSpec> qs, Map<String, String> answers) {
 
 /// Teclas para contestar un `AskUserQuestion`. En orden, por pregunta:
 /// - una opción: su número (elige y pasa a la siguiente pregunta);
-/// - texto libre: el número de «Type something», el texto y `Enter`;
+/// - texto libre: el número de «Type something» y el texto;
 /// - multiSelect: el número de cada casilla y `Flecha derecha` para pasar;
 ///   con texto libre se marca «Type something» con su número, se baja hasta
-///   ella (el cursor sigue en la 1), se escribe y `Abajo` y `Enter` sobre
-///   «Submit» pasan a la siguiente.
-/// Con varias preguntas o alguna multiSelect, al final queda la pantalla de
-/// revisión y la opción 1 es «Submit answers».
+///   ella, se escribe (el `Enter` deja el cursor en «Submit») y `Enter`.
+/// La pantalla de revisión no siempre sale (con una sola pregunta multiSelect,
+/// «Submit» envía sin ella): su «Submit answers» se pulsa solo si aparece.
 ///
 /// Devuelve false, sin pulsar nada, si el diálogo ya no está o si alguna
-/// respuesta no se puede dar por teclas (vacía).
+/// respuesta no se puede dar por teclas (vacía); y también, a medias, si el
+/// cursor no queda donde toca antes de escribir.
 Future<bool> answerQuestionDialog(
   TerminalIo io,
   String pane,
@@ -279,40 +407,101 @@ Future<bool> answerQuestionDialog(
   Duration pause = const Duration(milliseconds: 150),
 }) async {
   if (!canAnswerByKeys(qs, answers)) return false;
-  if (!questionDialogShown(await io.readVisible(pane))) return false;
+  Future<bool> press(List<String> keys) async {
+    await io.awaitQuiet(pane);
+    if (!questionDialogShown(await io.readVisible(pane))) return false;
+    await io.sendKeys(pane, keys);
+    return true;
+  }
+
   for (final q in qs) {
     final c = _choiceFor(q, answers[q.question])!;
     final other = c.other;
+    // Número de la fila de texto libre.
+    final free = q.options.length + 1;
     if (q.multiSelect) {
       for (final n in c.picks) {
-        await io.sendKeys(pane, ['$n']);
+        if (!await press(['$n'])) return false;
         await Future<void>.delayed(pause);
       }
       if (other == null) {
-        await io.sendKeys(pane, ['Right']);
+        if (!await press(['Right'])) return false;
       } else {
-        final n = q.options.length;
-        await io.sendKeys(pane, ['${n + 1}']);
+        if (!await press(['$free'])) return false;
         await Future<void>.delayed(pause);
-        await io.sendKeys(pane, [for (var i = 0; i < n; i++) 'Down']);
-        await Future<void>.delayed(pause);
-        await io.sendText(pane, other);
-        await Future<void>.delayed(pause);
-        await io.sendKeys(pane, ['Down', 'Enter']);
+        final line = _cursorLine(await io.readVisible(pane));
+        final at = int.tryParse(line?.split('.').first ?? '');
+        if (at == null || at > free) return false;
+        if (at < free) {
+          if (!await press([for (var i = at; i < free; i++) 'Down'])) {
+            return false;
+          }
+        }
+        final row = RegExp('^$free\\.\\s+\\[.\\]\\s+Type something');
+        if (!await _settledCursor(io, pane, row, pause)) return false;
+        await io.submitText(pane, other);
+        final submit = RegExp(r'^(Submit|Next)\b');
+        if (!await _settledCursor(io, pane, submit, pause)) return false;
+        await io.sendKeys(pane, ['Enter']);
       }
     } else if (other != null) {
-      await io.sendKeys(pane, ['${q.options.length + 1}']);
-      await Future<void>.delayed(pause);
-      await io.sendText(pane, other);
-      await Future<void>.delayed(pause);
-      await io.sendKeys(pane, ['Enter']);
+      if (!await press(['$free'])) return false;
+      final row = RegExp('^$free\\.\\s+Type something');
+      if (!await _settledCursor(io, pane, row, pause)) return false;
+      await io.submitText(pane, other);
     } else {
-      await io.sendKeys(pane, ['${c.picks.single}']);
+      if (!await press(['${c.picks.single}'])) return false;
     }
     await Future<void>.delayed(pause);
   }
   if (qs.length > 1 || qs.any((q) => q.multiSelect)) {
-    await io.sendKeys(pane, ['1']);
+    final q0 = qs.first;
+    // Con una sola pregunta no hay revisión: «Derecha» deja el cursor en
+    // «Submit» (2.1.358) y falta el Enter.
+    final onSubmit =
+        qs.length == 1 && _choiceFor(q0, answers[q0.question])!.other == null;
+    return _confirmReview(io, pane, pause, enterOnSubmit: onSubmit);
   }
   return true;
+}
+
+/// Sondea la pantalla de revisión y pulsa «Submit answers» si sale. Si el
+/// diálogo desaparece, ya se envió. False si se queda en la pregunta.
+///
+/// Con [enterOnSubmit], si el cursor está en «Submit» pulsa Enter, una vez.
+Future<bool> _confirmReview(
+  TerminalIo io,
+  String pane,
+  Duration pause, {
+  bool enterOnSubmit = false,
+}) async {
+  var gone = 0;
+  var entered = !enterOnSubmit;
+  bool onSubmit(String s) =>
+      questionDialogShown(s) && _cursorLine(s)?.trim() == 'Submit';
+  for (var i = 0; i < _repaintAttempts * 2; i++) {
+    if (i > 0) await Future<void>.delayed(pause);
+    var screen = await io.readVisible(pane);
+    if (_reviewShown(screen)) {
+      await io.awaitQuiet(pane);
+      screen = await io.readVisible(pane);
+      if (_reviewShown(screen)) {
+        await io.sendKeys(pane, ['1']);
+        return true;
+      }
+    }
+    if (!entered && onSubmit(screen)) {
+      await io.awaitQuiet(pane);
+      screen = await io.readVisible(pane);
+      if (onSubmit(screen)) {
+        entered = true;
+        await io.sendKeys(pane, ['Enter']);
+        continue;
+      }
+    }
+    // Dos lecturas sin diálogo, para no confundirlo con un repintado.
+    gone = questionDialogShown(screen) ? 0 : gone + 1;
+    if (gone >= 2) return true;
+  }
+  return false;
 }

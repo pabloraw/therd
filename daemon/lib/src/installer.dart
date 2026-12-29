@@ -49,13 +49,13 @@ Map<String, dynamic> buildHooks({int port = 24600, String? literalToken}) {
                   ? blockingTimeoutSeconds
                   : mirrorTimeoutSeconds,
               'headers': {
-                'X-Herdr-Pane': r'$HERDR_PANE_ID',
+                'X-Hc-Terminal': r'$HC_TERMINAL_ID',
                 'Authorization': byEnv
                     ? r'Bearer $THERD_TOKEN'
                     : 'Bearer $literalToken',
                 managedHeader: '1',
               },
-              'allowedEnvVars': ['HERDR_PANE_ID', if (byEnv) 'THERD_TOKEN'],
+              'allowedEnvVars': ['HC_TERMINAL_ID', if (byEnv) 'THERD_TOKEN'],
             },
           ],
         },

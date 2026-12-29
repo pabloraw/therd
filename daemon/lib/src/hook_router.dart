@@ -126,6 +126,8 @@ class HookRouter implements HookHandler {
     final cur = store.info(e.sessionId);
     store.upsertSession(
       e.sessionId,
+      // Manda la terminal que sale del registro de Claude Code (la pone el
+      // refresco del daemon); la de la cabecera vale mientras no la haya.
       paneId: cur?.paneId == null ? e.paneId : null,
       cwd: (cur == null || cur.cwd.isEmpty) ? e.cwd : null,
       mode: e.permissionMode,
@@ -561,32 +563,36 @@ class HookRouter implements HookHandler {
 
     // Al contestar se cierra el pendiente (y se olvida) antes de pulsar.
     final identified = _identified.contains(id);
-    await _answerByKeys(
+    final reopen = await _answerByKeys(
       pending,
       pane,
       kind,
       await handle.result,
       identified: identified,
     );
+    if (reopen) {
+      if (identified) _identified.add(id);
+      await _runTerminalPending(pending, pane, kind);
+    }
   }
 
   /// Pulsa en el terminal la respuesta [r] de la app. Contestar en el PC,
-  /// cancelado o expirado no pulsan nada.
-  Future<void> _answerByKeys(
+  /// cancelado o expirado no pulsan nada. True si no llegó y el pendiente hay
+  /// que volver a abrirlo.
+  Future<bool> _answerByKeys(
     Pending pending,
     String pane,
     DialogKind kind,
     PendingResult r, {
     bool identified = false,
   }) async {
-    final io = terminal!;
+    final io = _WriteSpy(terminal!);
     final body = r.body;
+    // Se mira ya sin nadie tecleando: en pantalla puede estar el diálogo de
+    // otro permiso, y ese no se toca.
+    bool Function(String)? expect;
+    if (identified) expect = (screen) => dialogIsFor(pending, screen);
     try {
-      if (identified && !dialogIsFor(pending, await io.readVisible(pane))) {
-        // En pantalla está ya el diálogo de otro permiso: no se toca.
-        Log.warn('El diálogo de $pane ya es de otro permiso: no pulso nada');
-        return;
-      }
       switch (r.resolution) {
         case Resolution.allowed || Resolution.denied:
           final decision =
@@ -609,9 +615,14 @@ class HookRouter implements HookHandler {
                   allow: allow,
                   always: always,
                   message: message,
+                  expect: expect,
                   pause: keyPause,
                 );
-          if (!ok) Log.warn('El diálogo de $pane ya no estaba en pantalla');
+          if (ok) return false;
+          Log.warn(
+            'El diálogo de $pane ya no estaba en pantalla o no quedó como '
+            'se esperaba: no se ha contestado',
+          );
         case Resolution.answered:
           final input = (body?['hookSpecificOutput'] as Map?)?['updatedInput'];
           final raw = (input as Map?)?['answers'];
@@ -626,20 +637,69 @@ class HookRouter implements HookHandler {
             answers,
             pause: keyPause,
           );
-          if (!ok) {
-            Log.warn(
-              'La pregunta de $pane no se pudo contestar por teclas '
-              '(respuesta vacía o diálogo ya cerrado): '
-              'queda en el terminal',
-            );
-          }
+          if (ok) return false;
+          Log.warn(
+            'La pregunta de $pane no se pudo contestar por teclas '
+            '(respuesta vacía, diálogo ya cerrado o pantalla inesperada)',
+          );
         default:
           // Contestar en el PC, cancelado o expirado: no se pulsa nada.
-          break;
+          return false;
       }
     } on HerdrException catch (err) {
       Log.warn('No se pudo contestar en el terminal: ${err.message}');
     }
+    return _undelivered(
+      pending,
+      pane,
+      kind,
+      wrote: io.wrote,
+      identified: identified,
+    );
+  }
+
+  /// La respuesta de la app no llegó y la app ya la da por hecha. Con el mismo
+  /// diálogo aún abierto, se vuelve a ofrecer; si no, su tarjeta queda como
+  /// liberada. Una pregunta a medio marcar no se repite: las mismas teclas
+  /// desmarcarían lo ya marcado.
+  Future<bool> _undelivered(
+    Pending p0,
+    String pane,
+    DialogKind kind, {
+    required bool wrote,
+    required bool identified,
+  }) async {
+    var shown = false;
+    try {
+      final screen = await terminal!.readVisible(pane);
+      shown =
+          dialogShown(kind, screen) && (!identified || dialogIsFor(p0, screen));
+    } on HerdrException {
+      // Sin lectura no se puede volver a ofrecer.
+    }
+    final reopen = shown && (kind != DialogKind.question || !wrote);
+    final item = store
+        .itemsOf(p0.sessionId)
+        .where(
+          (i) => switch (i) {
+            PermissionItem() => i.requestId == p0.requestId,
+            PlanItem() => i.requestId == p0.requestId,
+            QuestionItem() => i.requestId == p0.requestId,
+            _ => false,
+          },
+        )
+        .firstOrNull;
+    if (item != null) {
+      _resolveItem(
+        p0.sessionId,
+        item.id,
+        reopen ? null : Resolution.released,
+        null,
+      );
+      if (reopen) _itemIds[p0.requestId] = item.id;
+    }
+    if (shown) store.setStatus(p0.sessionId, SessionStatus.blocked);
+    return reopen;
   }
 
   // ---------------------------------------------------------- retención
@@ -695,7 +755,18 @@ class HookRouter implements HookHandler {
       'Claude Code no aceptó la respuesta del hook ${p0.toolName} en '
       '${sid.length > 8 ? sid.substring(0, 8) : sid}: la pulso en el terminal',
     );
-    await _answerByKeys(p0, pane, kind, r);
+    final reopen = await _answerByKeys(p0, pane, kind, r, identified: true);
+    if (!reopen || !_watching.add(sid)) return;
+    try {
+      await _runTerminalPending(p0, pane, kind);
+    } finally {
+      _watching.remove(sid);
+      unawaited(
+        _drain(sid).catchError((Object err, StackTrace st) {
+          Log.error('pendiente de terminal', err, st);
+        }),
+      );
+    }
   }
 
   /// Pendiente y tarjeta de chat de un evento retenible. Es lo mismo se
@@ -803,50 +874,84 @@ class HookRouter implements HookHandler {
     _identified.remove(p0.requestId);
     final itemId = _itemIds.remove(p0.requestId);
     if (itemId != null) {
-      final ev = (resolution: resolution, answers: answers);
-      store.updateItem(p0.sessionId, itemId, (cur) {
-        switch (cur) {
-          case PermissionItem():
-            return PermissionItem(
-              id: cur.id,
-              sessionId: cur.sessionId,
-              seq: cur.seq,
-              timestamp: cur.timestamp,
-              requestId: cur.requestId,
-              toolName: cur.toolName,
-              toolInput: cur.toolInput,
-              resolution: ev.resolution,
-            );
-          case PlanItem():
-            return PlanItem(
-              id: cur.id,
-              sessionId: cur.sessionId,
-              seq: cur.seq,
-              timestamp: cur.timestamp,
-              requestId: cur.requestId,
-              plan: cur.plan,
-              resolution: ev.resolution,
-            );
-          case QuestionItem():
-            return QuestionItem(
-              id: cur.id,
-              sessionId: cur.sessionId,
-              seq: cur.seq,
-              timestamp: cur.timestamp,
-              requestId: cur.requestId,
-              questions: cur.questions,
-              answers: ev.answers,
-              resolution: ev.resolution,
-            );
-          default:
-            return null;
-        }
-      });
+      _resolveItem(p0.sessionId, itemId, resolution, answers);
     }
     // Resuelto el pendiente, el estado vuelve a trabajando (si no hay más).
     if (pendings.forSession(p0.sessionId).isEmpty &&
         store.info(p0.sessionId)?.status == SessionStatus.blocked) {
       store.setStatus(p0.sessionId, SessionStatus.working);
     }
+  }
+
+  void _resolveItem(
+    String sessionId,
+    String itemId,
+    String? resolution,
+    Map<String, String>? answers,
+  ) {
+    final ev = (resolution: resolution, answers: answers);
+    store.updateItem(sessionId, itemId, (cur) {
+      switch (cur) {
+        case PermissionItem():
+          return PermissionItem(
+            id: cur.id,
+            sessionId: cur.sessionId,
+            seq: cur.seq,
+            timestamp: cur.timestamp,
+            requestId: cur.requestId,
+            toolName: cur.toolName,
+            toolInput: cur.toolInput,
+            resolution: ev.resolution,
+          );
+        case PlanItem():
+          return PlanItem(
+            id: cur.id,
+            sessionId: cur.sessionId,
+            seq: cur.seq,
+            timestamp: cur.timestamp,
+            requestId: cur.requestId,
+            plan: cur.plan,
+            resolution: ev.resolution,
+          );
+        case QuestionItem():
+          return QuestionItem(
+            id: cur.id,
+            sessionId: cur.sessionId,
+            seq: cur.seq,
+            timestamp: cur.timestamp,
+            requestId: cur.requestId,
+            questions: cur.questions,
+            answers: ev.answers,
+            resolution: ev.resolution,
+          );
+        default:
+          return null;
+      }
+    });
+  }
+}
+
+/// Recuerda si se ha llegado a escribir algo en el terminal.
+class _WriteSpy implements TerminalIo {
+  _WriteSpy(this._io);
+  final TerminalIo _io;
+  bool wrote = false;
+
+  @override
+  Future<void> awaitQuiet(String pane) => _io.awaitQuiet(pane);
+
+  @override
+  Future<String> readVisible(String pane) => _io.readVisible(pane);
+
+  @override
+  Future<void> sendKeys(String pane, List<String> keys) async {
+    await _io.sendKeys(pane, keys);
+    wrote = true;
+  }
+
+  @override
+  Future<void> submitText(String pane, String text) async {
+    await _io.submitText(pane, text);
+    wrote = true;
   }
 }

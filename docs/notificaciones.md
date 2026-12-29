@@ -62,8 +62,8 @@ enlace sin notificación:
 
 1. **El PC no cambia.** Sin app conectada, el daemon no retiene el hook y el diálogo sale en
    el terminal de Claude Code como siempre, para contestarlo ahí si estás delante.
-2. **El daemon vigila ese diálogo.** Lee la pantalla del pane por la API de herdr (hasta 8
-   segundos) y, cuando confirma que el diálogo está a la vista, lo abre como pendiente igual
+2. **El daemon vigila ese diálogo.** Lee la pantalla de la terminal en herdr-core
+   (`terminal.read`, hasta 8 segundos) y, cuando confirma que el diálogo está a la vista, lo abre como pendiente igual
    que uno retenido. Si la última app se desconecta, o vence el plazo de un hook retenido,
    ese diálogo pasa al terminal y sigue el mismo camino con el mismo pendiente.
 3. **Aviso.** Al abrirse un pendiente sin app conectada, el daemon hace un POST con un JSON
@@ -84,15 +84,20 @@ enlace sin notificación:
 | Permiso | Permitir | `1` |
 | | Permitir siempre | la primera «Yes, and …» que no sea pasar a modo auto |
 | | Denegar | el número de «No» |
-| | Denegar con mensaje | bajar hasta «No», `Tab`, el texto y `Enter` |
+| | Denegar con mensaje | bajar hasta «No», `Tab` y el texto, que se envía con Enter |
 | Plan | Aprobar | `2` («Yes, manually approve edits», no cambia el modo) |
 | | Rechazar | `Escape` |
-| | Rechazar con comentario | `3` («Tell Claude what to change»), el texto y `Enter` |
+| | Rechazar con comentario | `3` («Tell Claude what to change») y el texto |
 | Pregunta | Una opción | su número |
-| | Texto libre | el número de «Type something», el texto y `Enter` |
+| | Texto libre | el número de «Type something else» y el texto |
 | | multiSelect | el número de cada casilla y `Right` |
-| | multiSelect con texto libre | las casillas, el número de «Type something», bajar hasta ella, el texto, `Down` y `Enter` |
-| | Varias preguntas | lo anterior por pregunta y `1` (Submit) al final |
+| | multiSelect con texto libre | las casillas, el número de «Type something else», bajar hasta ella, el texto y `Enter` sobre «Submit» |
+| | Varias preguntas | lo anterior por pregunta |
+
+El texto se pega y se envía con `terminal.send` (con `force`, porque hay un diálogo abierto).
+Antes se relee la pantalla: si el cursor no está en la fila que admite texto, no se envía nada,
+porque ese Enter podría aprobar un permiso. El `1` de «Submit» solo se pulsa si aparece la
+pantalla de revisión («Review your answers»); con una sola pregunta multiSelect no la hay.
 
 Nada pasa por terceros: ntfy corre en el PC y solo escucha en la IP de Tailscale y en
 loopback. Todo va por `http`, pero dentro del túnel de Tailscale, que cifra de extremo a
@@ -104,8 +109,8 @@ Cuando Claude termina un turno y nadie lo ha visto, llega un aviso sin botones: 
 nombre de la sesión» y un trozo del último texto de Claude. Al tocarlo se abre el chat de esa
 sesión. Va por el mismo transporte que los pendientes (UnifiedPush y, si no, ntfy).
 
-- **Disparo.** Herdr pasa la sesión a `done` o llega el hook `Stop` (sirve también para
-  sesiones fuera de herdr). Las dos señales del mismo turno cuentan una vez.
+- **Disparo.** La sesión pasa a terminada sin ver en herdr-core (`done` con un turno posterior
+  a `herdr.seen`) o llega el hook `Stop` (sirve también para sesiones fuera de herdr-core). Las dos señales del mismo turno cuentan una vez.
 - **Margen.** El daemon espera 5 segundos por si aún llega el final del transcript o alguien
   la ve. Pasado el margen no avisa si lo visto (`seenSeq`, compartido entre PC y móvil, ver
   «Leído y sin leer» en [arquitectura.md](arquitectura.md)) ya alcanza el último seq, si hay
@@ -164,11 +169,11 @@ tuvo uno, así que con el proceso vivo y el motor destruido los avisos llegaban 
 - `unifiedpush_android` está fijado en 3.4.1 (`dependency_overrides` en `app/pubspec.yaml`)
   porque la 3.5.0 exige el Android Gradle Plugin 9.
 - Las respuestas por teclas dependen de los textos y atajos de los diálogos de Claude Code
-  (probados con la 2.1.328, capturas en `daemon/test/fixtures/`), que pueden cambiar con una
+  (probados con la 2.1.358, capturas en `daemon/test/fixtures/`), que pueden cambiar con una
   actualización. Si no se reconoce un diálogo, no se abre el pendiente y tampoco se avisa.
   La lógica está en `daemon/lib/src/terminal_dialogs.dart`.
 - Si Claude Code no manda `PermissionRequest` para un plan, el daemon lo abre desde el `PreToolUse`
   de `ExitPlanMode`: espera 2 s a ese hook y, si no ha llegado, vigila el terminal como con
   cualquier pendiente de terminal. Así no hay plan sin aviso, pero el pendiente no trae las
   sugerencias de permiso del hook.
-- Las sesiones fuera de herdr no tienen pane al que mirar ni en el que pulsar teclas.
+- Las sesiones fuera de herdr-core no tienen terminal que mirar ni en la que pulsar teclas.

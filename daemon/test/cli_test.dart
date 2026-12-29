@@ -122,55 +122,57 @@ void main() {
   );
 
   test('doctor: sin herdr falla con mensaje, con herdr falso pasa', () async {
-    var out = StringBuffer();
-    expect(
-      await runCli([
-        'doctor',
-        ...base,
-        '--bind',
-        '127.0.0.1',
-        '--hook-port',
-        '0',
-        '--app-port',
-        '0',
-      ], out: out),
-      1,
-    );
-    expect(out.toString(), contains('[fallo] Socket de herdr no encontrado'));
+    List<String> doctor(String socket) => [
+      'doctor',
+      ...base.take(base.length - 1),
+      socket,
+      '--bind',
+      '127.0.0.1',
+      '--hook-port',
+      '0',
+      '--app-port',
+      '0',
+    ];
 
-    final fake = FakeHerdr('${tmp.path}/h.sock');
+    var out = StringBuffer();
+    expect(await runCli(doctor('${tmp.path}/no.sock'), out: out), 1);
+    expect(out.toString(), contains('[fallo]'));
+    expect(out.toString(), contains('${tmp.path}/no.sock'));
+
+    final fake = FakeHerdr('${tmp.path}/h.sock')..add(terminalJson('t1'));
     await fake.start();
-    fake.handlers['agent.list'] = (_) => {
-      'result': {
-        'agents': [agentJson(paneId: 'w:p1', sessionId: 's')],
-      },
-    };
     out = StringBuffer();
-    final code = await runCli(
-      [
-          ...base.take(base.length - 2),
-          '--herdr-socket',
-          '${tmp.path}/h.sock',
-        ].toList()
-        ..insert(0, 'doctor')
-        ..addAll([
-          '--bind',
-          '127.0.0.1',
-          '--hook-port',
-          '0',
-          '--app-port',
-          '0',
-        ]),
-      out: out,
-    );
+    final code = await runCli(doctor(fake.path), out: out);
     await fake.stop();
     expect(code, 0, reason: out.toString());
-    expect(
-      out.toString(),
-      contains('[ok]    herdr responde a agent.list: 1 sesiones'),
-    );
+    expect(fake.methods, contains('terminal.list'));
     expect(out.toString(), contains('Hooks de therd sin instalar'));
   });
+
+  test(
+    'socket: flag, HC_SOCKET, XDG_RUNTIME_DIR y /run/user',
+    () {
+      String socket(Map<String, String> env, [String? flag]) =>
+          TherdPaths.resolve(
+            home: '/h',
+            herdrSocket: flag,
+            env: env,
+          ).herdrSocket;
+      final env = {'HC_SOCKET': '/s/hc.sock', 'XDG_RUNTIME_DIR': '/run/x'};
+      expect(socket(env, '/f.sock'), '/f.sock');
+      expect(socket(env), '/s/hc.sock');
+      expect(
+        socket({'HC_SOCKET': '', 'XDG_RUNTIME_DIR': '/run/x'}),
+        '/run/x/herdr-core/default.sock',
+      );
+      expect(socket({}), matches(r'^/run/user/\d+/herdr-core/default\.sock$'));
+      expect(
+        TherdPaths(home: '/h', claudeDir: '/c').sessionsDir,
+        '/c/sessions',
+      );
+    },
+    testOn: 'linux || mac-os',
+  );
 
   test('una config corrupta no se sobrescribe y da error claro', () async {
     Directory('${tmp.path}/cfg').createSync();

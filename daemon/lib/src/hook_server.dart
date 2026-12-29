@@ -119,7 +119,7 @@ class HookServer {
     }
     final event = HookEvent.fromJson(
       json,
-      paneId: req.headers.value('x-herdr-pane'),
+      paneId: req.headers.value('x-hc-terminal'),
     );
 
     if (event.name == 'Notification' ||

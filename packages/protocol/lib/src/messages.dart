@@ -292,9 +292,9 @@ final class PromptImage {
   Map<String, dynamic> toJson() => {'mime': mime, 'data': data};
 }
 
-/// type "prompt": envía texto a la sesión (agent.prompt). Las imágenes las
-/// guarda el daemon en disco y añade sus rutas al texto para que Claude las
-/// lea; con imágenes el texto puede ir vacío.
+/// type "prompt": envía texto a la sesión (terminal.send de herdr-core). Las
+/// imágenes las guarda el daemon en disco y añade sus rutas al texto para que
+/// Claude las lea; con imágenes el texto puede ir vacío.
 final class PromptMessage extends ClientMessage {
   const PromptMessage({
     required this.sessionId,

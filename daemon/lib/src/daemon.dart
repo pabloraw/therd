@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:path/path.dart' as p;
 import 'package:therd_protocol/protocol.dart';
 
 import 'app_server.dart';
+import 'claude_sessions.dart';
 import 'config.dart';
 import 'herdr_client.dart';
 import 'hook_router.dart';
@@ -17,6 +19,7 @@ import 'seen_sync.dart';
 import 'session_store.dart';
 import 'transcript_tailer.dart';
 import 'uploads.dart';
+import 'worktrees.dart';
 
 /// Une todas las piezas: hooks, transcripts, herdr, store y WebSocket.
 class Daemon {
@@ -27,7 +30,11 @@ class Daemon {
     this.lanHosts = const [],
     this.hookHost = '127.0.0.1',
     this.refreshInterval = const Duration(seconds: 10),
-  });
+    this.gitTtl = const Duration(seconds: 30),
+    ClaudeSessions? claudeSessions,
+    Worktrees? worktrees,
+  }) : claudeSessions = claudeSessions ?? ClaudeSessions(paths.sessionsDir),
+       worktrees = worktrees ?? Worktrees();
 
   final TherdPaths paths;
   final TherdConfig config;
@@ -38,12 +45,21 @@ class Daemon {
   final String hookHost;
   final Duration refreshInterval;
 
+  /// Cuánto vale lo preguntado a git sobre una carpeta: sin esto habría un
+  /// par de procesos por workspace en cada refresco.
+  final Duration gitTtl;
+  final ClaudeSessions claudeSessions;
+  final Worktrees worktrees;
+
   late final SessionStore store = SessionStore();
   late final TranscriptHub hub = TranscriptHub(store, images: images);
   late final PendingManager pendings = PendingManager(
     timeout: config.pendingTimeout,
   );
-  late final HerdrClient herdr = HerdrClient(paths.herdrSocket);
+  late final HerdrClient herdr = HerdrClient(
+    paths.herdrSocket,
+    sessions: claudeSessions,
+  );
   late final HookRouter router = HookRouter(
     store: store,
     hub: hub,
@@ -64,6 +80,7 @@ class Daemon {
     store: store,
     pendings: pendings,
     herdr: herdr,
+    worktrees: worktrees,
     host: appHost,
     lanHosts: lanHosts,
     daemonId: config.id.isEmpty ? null : config.id,
@@ -113,8 +130,11 @@ class Daemon {
 
   StreamSubscription<HerdrEvent>? _herdrSub;
   Timer? _refreshTimer;
-  Set<String> _panes = {};
-  final Set<String> _branchTried = {};
+  Timer? _changedTimer;
+  final Map<String, ({DateTime at, Future<WorktreeInfo?> info})> _git = {};
+
+  /// Panes cuya sesión faltó en el último refresco con Claude aún delante.
+  Set<String> _unregistered = {};
   bool _herdrWarned = false;
   bool _stopped = false;
 
@@ -132,13 +152,14 @@ class Daemon {
 
     await refreshAgents();
     _herdrSub = herdr.events.listen(_onHerdrEvent);
-    herdr.startEvents(() async => _panes.toList());
+    herdr.startEvents();
     _refreshTimer = Timer.periodic(refreshInterval, (_) => refreshAgents());
   }
 
   Future<void> stop() async {
     _stopped = true;
     _refreshTimer?.cancel();
+    _changedTimer?.cancel();
     await _herdrSub?.cancel();
     await herdr.stop();
     await seen.dispose();
@@ -156,21 +177,26 @@ class Daemon {
 
   void _onHerdrEvent(HerdrEvent e) {
     switch (e.event) {
-      case 'pane.agent_status_changed':
+      case 'status':
         final pane = e.paneId;
         final status = e.status;
+        if (pane != null && status != null) _sinceList?[pane] = status;
         final sid = pane == null ? null : store.sessionIdForPane(pane);
-        if (sid == null) {
-          unawaited(refreshAgents());
-        } else if (status != null) {
+        if (sid != null && status != null) {
           store.setStatus(sid, status);
           _herdrStatus(sid, status);
         }
-      case 'pane_focused' || 'pane.focused':
-        store.setFocusedPane(e.paneId);
-      case 'pane.created' || 'pane.closed' || 'connected':
-        unawaited(refreshAgents());
+        // Sin sesión en el pane, o sin agente ya en él: puede haber cambiado.
+        if (sid == null || status == SessionStatus.unknown) _refreshSoon();
+      case 'changed' || 'connected':
+        _refreshSoon();
     }
+  }
+
+  /// Junta las ráfagas de avisos (el título cambia a menudo) en un refresco.
+  void _refreshSoon() {
+    if (_stopped || (_changedTimer?.isActive ?? false)) return;
+    _changedTimer = Timer(const Duration(milliseconds: 200), refreshAgents);
   }
 
   void _herdrStatus(String sid, SessionStatus status) {
@@ -178,13 +204,18 @@ class Daemon {
     store.setHerdrStatus(sid, status);
     if (before != status) seen.onHerdrStatus(sid, status);
     // Sin `before` es la primera vez que se ve la sesión (p. ej. al arrancar
-    // el daemon): no es un fin de turno que se haya visto ocurrir.
-    if (before != null && before != status && status == SessionStatus.done) {
+    // el daemon), y desde `unknown` no se sabe qué hacía: no es un fin de
+    // turno que se haya visto ocurrir.
+    if (before != null &&
+        before != SessionStatus.unknown &&
+        before != status &&
+        status == SessionStatus.done) {
       turns.onTurnEnd(sid);
     }
   }
 
-  /// Sincroniza las sesiones con `agent.list` y reconstruye su histórico.
+  /// Sincroniza las sesiones con las terminales de herdr-core y reconstruye su
+  /// histórico.
   ///
   /// Nunca lanza: una respuesta inesperada de herdr se registra y se sigue.
   /// Si ya hay un refresco en curso no se solapa; se repite al terminar.
@@ -211,8 +242,13 @@ class Daemon {
   bool _refreshing = false;
   bool _refreshAgain = false;
 
+  /// Estados llegados por evento mientras se refresca: son más nuevos que los
+  /// de la lista, que se aplica después de esperar.
+  Map<String, SessionStatus>? _sinceList;
+
   Future<void> _refreshAgentsOnce() async {
     if (_stopped) return;
+    final since = _sinceList = <String, SessionStatus>{};
     final List<HerdrAgent> agents;
     try {
       agents = await herdr.agentList();
@@ -226,35 +262,55 @@ class Daemon {
       return;
     }
 
-    // Nombre y orden de cada tab, como en herdr.
-    final tabs = <String, Map<String, dynamic>>{};
+    // Nombre y orden de cada tab y de cada space, como en herdr-app. Null si
+    // no responde: se conservan los que hubiera.
+    List<HerdrSpace>? spaces;
     try {
-      for (final t in await herdr.tabList()) {
-        final id = t['tab_id'];
-        if (id is String) tabs[id] = t;
-      }
+      spaces = await herdr.spaceList();
     } on HerdrException {
-      // Sin tabs se ordena por llegada.
+      // Se reintenta en el siguiente refresco.
     }
+    final tabs = {
+      for (final s in spaces ?? const <HerdrSpace>[])
+        for (final t in s.tabs) t.id: t,
+    };
 
     final live = <String>{};
+    final unregistered = <String>{};
     for (final a in agents) {
-      if (!a.isClaude) continue;
+      if (!a.isClaude) {
+        // El registro se lee mientras Claude lo reescribe: si falta una vez
+        // con Claude delante, la sesión se conserva hasta el siguiente.
+        final known = store.sessionIdForPane(a.paneId);
+        if (a.agent == 'claude' &&
+            known != null &&
+            !_unregistered.contains(a.paneId)) {
+          unregistered.add(a.paneId);
+          live.add(known);
+        }
+        continue;
+      }
       final sid = a.sessionId!;
-      live.add(sid);
-      store.upsertSession(
+      // La misma sesión abierta en dos terminales: vale la primera.
+      if (!live.add(sid)) continue;
+      final tab = tabs[a.tabId];
+      final status = since[a.paneId] ?? a.status;
+      final displaced = store.upsertSession(
         sid,
         paneId: a.paneId,
         workspaceId: a.workspaceId,
         herdrTitle: a.title,
         cwd: a.cwd,
-        status: a.status,
+        status: status,
         fromHerdr: true,
         tabId: a.tabId,
-        tabLabel: tabs[a.tabId]?['label'] as String?,
-        tabNumber: (tabs[a.tabId]?['number'] as num?)?.toInt(),
+        tabLabel: tab?.label,
+        tabNumber: tab?.number,
       );
-      _herdrStatus(sid, a.status);
+      for (final old in displaced) {
+        _forget(old);
+      }
+      _herdrStatus(sid, status);
       if (!hub.isAttached(sid)) {
         final path = findTranscript(paths.projectsDir, sid, [
           a.cwd,
@@ -262,107 +318,103 @@ class Daemon {
         ]);
         if (path != null) hub.attach(sid, path);
       }
-      if (store.info(sid)?.branch == null && _branchTried.add(sid)) {
+      if (store.info(sid)?.branch == null) {
         unawaited(_fillBranch(sid, a.foregroundCwd ?? a.cwd));
       }
     }
-    // El pane que se ve en el PC cuenta como visto.
-    store.setFocusedPane(
-      agents.where((a) => a.focused).map((a) => a.paneId).firstOrNull,
-    );
-    for (final gone in store.pruneHerdrSessions(live)) {
-      hub.detach(gone);
-      pendings.cancelSession(gone);
-    }
+    _sinceList = null;
+    _unregistered = unregistered;
+    store.pruneHerdrSessions(live).forEach(_forget);
 
+    if (spaces == null) return;
     try {
-      await _refreshWorkspaces(agents);
+      await _refreshWorkspaces(spaces, agents);
     } catch (e, st) {
       Log.error('No se pudieron actualizar los workspaces', e, st);
     }
-
-    final panes = {for (final a in agents) a.paneId};
-    if (panes.length != _panes.length || !panes.containsAll(_panes)) {
-      _panes = panes;
-      herdr.resubscribe();
-    }
   }
 
-  /// Workspaces de herdr con su rama y el checkout principal del que cuelgan.
-  Future<void> _refreshWorkspaces(List<HerdrAgent> agents) async {
-    final List<Map<String, dynamic>> raw;
-    try {
-      raw = await herdr.workspaceList();
-    } on HerdrException {
-      return;
-    }
-    // repo_key del checkout principal → su workspace.
-    final mainByRepo = <String, String>{};
-    for (final w in raw) {
-      final wt = w['worktree'];
-      if (wt is Map && wt['is_linked_worktree'] != true) {
-        final key = wt['repo_key'];
-        if (key is String) mainByRepo[key] = w['workspace_id'] as String;
+  void _forget(String sid) {
+    hub.detach(sid);
+    pendings.cancelSession(sid);
+  }
+
+  /// Los spaces de herdr-app, más los que alguna terminal lleve en su etiqueta
+  /// y el documento aún no tenga, con su repo, su rama y el checkout principal
+  /// del que cuelgan.
+  Future<void> _refreshWorkspaces(
+    List<HerdrSpace> spaces,
+    List<HerdrAgent> agents,
+  ) async {
+    final known = {for (final s in spaces) s.id};
+    final all = [
+      ...spaces,
+      for (final id in {for (final a in agents) a.workspaceId})
+        if (id.isNotEmpty && !known.contains(id)) HerdrSpace(id: id, number: 0),
+    ];
+    final found = await Future.wait([
+      for (final s in all) _spaceCheckout(s, agents),
+    ]);
+    // Checkout principal → su primer space.
+    final mains = <String, String>{};
+    for (final (i, (_, info)) in found.indexed) {
+      if (info != null && !info.isLinked) {
+        mains.putIfAbsent(info.checkout, () => all[i].id);
       }
     }
-    final out = <WorkspaceInfo>[];
-    for (final w in raw) {
-      final id = w['workspace_id'] as String? ?? '';
-      final wt = w['worktree'] is Map
-          ? Map<String, dynamic>.from(w['worktree'] as Map)
-          : null;
-      final linked = wt?['is_linked_worktree'] == true;
-      // Sin info de git en herdr: la rama sale del cwd de su agente.
-      final checkout =
-          wt?['checkout_path'] as String? ??
-          agents
-              .where((a) => a.workspaceId == id)
-              .map((a) => a.foregroundCwd ?? a.cwd)
-              .firstOrNull;
-      out.add(
+    store.setWorkspaces([
+      for (final (i, (dir, info)) in found.indexed)
         WorkspaceInfo(
-          workspaceId: id,
-          number: (w['number'] as num?)?.toInt() ?? 0,
-          label: w['label'] as String? ?? '',
-          repoName: wt?['repo_name'] as String?,
-          branch: checkout == null ? null : await _gitBranch(checkout),
-          isLinkedWorktree: linked,
-          parentWorkspaceId: linked ? mainByRepo[wt?['repo_key']] : null,
+          workspaceId: all[i].id,
+          number: i + 1,
+          label: all[i].name.isNotEmpty
+              ? all[i].name
+              : info?.repoName ?? (dir == null ? '' : p.basename(dir)),
+          repoName: info?.repoName,
+          branch: info?.branch,
+          isLinkedWorktree: info?.isLinked ?? false,
+          parentWorkspaceId: info != null && info.isLinked
+              ? mains[info.mainCheckout]
+              : null,
         ),
-      );
-    }
-    out.sort((a, b) => a.number.compareTo(b.number));
-    store.setWorkspaces(out);
+    ]);
+    _git.removeWhere((_, e) => DateTime.now().difference(e.at) >= gitTtl);
   }
 
-  Future<String?> _gitBranch(String dir) async {
-    try {
-      final r = await Process.run('git', [
-        '-C',
-        dir,
-        'branch',
-        '--show-current',
-      ]);
-      final b = '${r.stdout}'.trim();
-      return r.exitCode == 0 && b.isNotEmpty ? b : null;
-    } catch (_) {
-      return null;
+  /// Carpeta de trabajo de un space y su checkout. Manda el cwd vivo de su
+  /// primera terminal: `folder` es donde nació, que puede ser otro repo.
+  Future<(String?, WorktreeInfo?)> _spaceCheckout(
+    HerdrSpace space,
+    List<HerdrAgent> agents,
+  ) async {
+    final order = {for (final t in space.tabs) t.id: t.number};
+    HerdrAgent? first;
+    for (final a in agents) {
+      if (a.workspaceId != space.id) continue;
+      if (first == null ||
+          (order[a.tabId] ?? order.length + 1) <
+              (order[first.tabId] ?? order.length + 1)) {
+        first = a;
+      }
     }
+    final dir = first?.foregroundCwd ?? first?.cwd ?? space.folder;
+    return (dir, dir == null ? null : await _checkout(dir));
+  }
+
+  Future<WorktreeInfo?> _checkout(String dir) {
+    final cached = _git[dir];
+    final now = DateTime.now();
+    if (cached != null && now.difference(cached.at) < gitTtl) {
+      return cached.info;
+    }
+    final info = worktrees.info(dir);
+    _git[dir] = (at: now, info: info);
+    return info;
   }
 
   Future<void> _fillBranch(String sid, String? cwd) async {
     if (cwd == null || cwd.isEmpty) return;
-    try {
-      final r = await Process.run('git', [
-        '-C',
-        cwd,
-        'branch',
-        '--show-current',
-      ]);
-      final b = '${r.stdout}'.trim();
-      if (r.exitCode == 0 && b.isNotEmpty) {
-        store.updateMeta(sid, branch: b);
-      }
-    } catch (_) {}
+    final branch = (await _checkout(cwd))?.branch;
+    if (branch != null && !_stopped) store.updateMeta(sid, branch: branch);
   }
 }

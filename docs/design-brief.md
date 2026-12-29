@@ -13,7 +13,7 @@ Estilo de la propuesta C («Cayado»), cerrado el 19 de noviembre de 2026: inter
 
 ## Color
 
-Neutros cálidos para la estructura y los cuatro colores de herdr para el estado. Tema oscuro por defecto; el claro sigue al sistema.
+Neutros cálidos para la estructura y los cuatro colores de herdr-app para el estado. Tema oscuro por defecto; el claro sigue al sistema.
 
 ### Neutros
 
@@ -29,9 +29,9 @@ Neutros cálidos para la estructura y los cuatro colores de herdr para el estado
 | `faint` | `#5E5953` | `#B3ADA3` | Lo que se camufla: marcadores de turno |
 | `code` | `#11100E` | `#F4F1EB` | Fondo de bloques de código y diffs |
 
-### Estado (suavizados respecto a herdr)
+### Estado (suavizados respecto a herdr-app)
 
-| Estado | Punto | Forma | Texto sobre oscuro | Texto sobre claro | Color de herdr |
+| Estado | Punto | Forma | Texto sobre oscuro | Texto sobre claro | Color de herdr-app |
 | --- | --- | --- | --- | --- | --- |
 | Esperando respuesta | `#E0685C` | relleno | `#EFA59C` | `#A93A30` | `#EF4444` |
 | Sin leer | `#6AA6D6` | relleno | `#A4C8E8` | `#2F6690` | `#38BDF8` |
@@ -39,7 +39,7 @@ Neutros cálidos para la estructura y los cuatro colores de herdr para el estado
 | Terminado y leído | `#6FB98A` | anillo de 2 px | `#8FCBA4` | `#2F7A4B` | `#22C55E` |
 | Desconocido | `#77716A` | anillo de 2 px | No lleva texto | No lleva texto | gris del tema |
 
-Mismos tonos que herdr, con menos saturación, para que la lista no parezca un parchís. Los puntos usan el color de la columna Punto; el texto de estado usa la variante aclarada (oscuro) u oscurecida (claro) para llegar a 4,5:1. Los fondos tenues de estado (franjas, registro pendiente, error) son el color del punto al 13–15 % de opacidad. Los diffs siguen la misma línea: verde `#A6D9B5` y rojo `#EFA59C` sobre fondos tenues.
+Mismos tonos que herdr-app, con menos saturación, para que la lista no parezca un parchís. Los puntos usan el color de la columna Punto; el texto de estado usa la variante aclarada (oscuro) u oscurecida (claro) para llegar a 4,5:1. Los fondos tenues de estado (franjas, registro pendiente, error) son el color del punto al 13–15 % de opacidad. Los diffs siguen la misma línea: verde `#A6D9B5` y rojo `#EFA59C` sobre fondos tenues.
 
 ### Acción
 
@@ -61,7 +61,7 @@ Dos familias de Google Fonts: **Geist** para todo el texto y **Geist Mono** solo
 | Título de sesión en la lista | Geist | 15 px | 500 |
 | Botones | Geist | 14 px | 500; 600 en la principal |
 | Nombre de herramienta | Geist | 13 px | 600 |
-| Cabecera de workspace | Geist | 13 px | 600, color `muted` |
+| Cabecera de space | Geist | 13 px | 600, color `muted` |
 | Marcador de turno | Geist | 12 px | 400, color `faint` |
 | Rama, ruta, resumen de herramienta | Geist Mono | 12 px | 400, color `muted` |
 | Código y diffs | Geist Mono | 12–13 px, interlineado 1,55 | 400 |
@@ -91,7 +91,7 @@ Las sombras solo marcan lo que flota sobre la conversación: la hoja de pendient
 
 ### Lista de sesiones
 
-- **Cabecera de workspace:** nombre del repo en 13 px, peso 600, color `muted`. No se toca y no lleva punto ni rama.
+- **Cabecera de space:** su nombre (o el del repo) en 13 px, peso 600, color `muted`. No se toca y no lleva punto ni rama.
 - **Fila de sesión:** punto de estado, título en una línea y, debajo, icono de rama + rama en Geist Mono 12 px. Sin etiquetas «Esperando» o «Sin leer»: el estado lo dice el punto.
 - **Worktree:** sus tabs van sangradas 30 px con una línea vertical fina; el subtítulo es solo su rama. Todas las filas tienen el mismo tamaño.
 - **Fuera de herdr:** última sección, con anillo gris para el estado desconocido.
@@ -163,9 +163,9 @@ El lienzo tiene 29 pantallas: 5 base con tweaks y 24 variantes que reutilizan la
 
 | Punto del brief | Decisión nueva |
 | --- | --- |
-| Colores de estado iguales a herdr | Mismos tonos, desaturados (ver Color). El PC y el móvil ya no coinciden al píxel. |
+| Colores de estado iguales a herdr-app | Mismos tonos, desaturados (ver Color). El PC y el móvil ya no coinciden al píxel. |
 | Etiquetas «Esperando» y «Sin leer» en cada fila | Eliminadas; el estado lo da el punto y los filtros. |
 | Worktrees como subcabeceras con ├ y └ | Tabs sangradas con línea vertical fina; subtítulo con la rama. |
-| Rama junto a la cabecera de workspace | La rama va en cada fila, bajo el título. |
+| Rama junto a la cabecera de space | La rama va en cada fila, bajo el título. |
 | Pendiente fijo encima de la caja de texto | Hoja inferior que sustituye a la caja de texto. |
 | Marca verde salvia `#5E7A63` | Fuera; el logo es «th_» en GeistMono blanco sobre negro, también como icono de la app. |

@@ -7,17 +7,16 @@ import 'log.dart';
 import 'session_store.dart';
 
 /// Lo mínimo de herdr para dar una sesión por vista en el PC.
-abstract interface class FocusIo {
-  /// Pane enfocado ahora en el PC.
-  Future<String?> currentPane();
-  Future<void> focusPane(String paneId);
+abstract interface class SeenIo {
+  /// Marca visto el último turno de [pane] si estaba terminado sin ver.
+  Future<void> markSeen(String pane);
 }
 
 /// Lleva lo leído en el móvil al PC.
 ///
-/// herdr solo marca una sesión como vista al enfocarla, así que se enfoca un
-/// instante y se vuelve al pane que había. Solo se hace si herdr la tiene
-/// como terminada sin ver (`done`) y la app ya ha visto todo lo que tiene.
+/// Lo visto es la etiqueta `herdr.seen` de la terminal: al escribirla,
+/// herdr-app la pasa de terminada sin ver (`done`) a `idle` sin mover el foco.
+/// Solo se hace si la app ya ha visto todo lo que tiene la sesión.
 class SeenSync {
   SeenSync({
     required this.store,
@@ -26,7 +25,7 @@ class SeenSync {
   });
 
   final SessionStore store;
-  final FocusIo io;
+  final SeenIo io;
 
   /// Margen tras pasar a `done` por si aún llega el final del transcript.
   final Duration settle;
@@ -78,7 +77,6 @@ class SeenSync {
     if (store.herdrStatusOf(sessionId) != SessionStatus.done) return;
     if ((_appSeen[sessionId] ?? 0) < info.lastSeq) return;
     if (!_queued.add(sessionId)) return;
-    // De una en una: cada una vuelve al pane que había antes.
     _chain = _chain.then((_) => _ack(sessionId, pane));
   }
 
@@ -86,10 +84,8 @@ class SeenSync {
     _queued.remove(sessionId);
     if (store.herdrStatusOf(sessionId) != SessionStatus.done) return;
     try {
-      final prev = await io.currentPane();
-      await io.focusPane(pane);
-      if (prev != null && prev != pane) await io.focusPane(prev);
-      // herdr avisará de `idle`; se adelanta para no repetir el foco.
+      await io.markSeen(pane);
+      // herdr avisará de `idle`; se adelanta para no repetir la escritura.
       store.setHerdrStatus(sessionId, SessionStatus.idle);
     } on HerdrException catch (e) {
       Log.warn('herdr: no se pudo marcar vista $sessionId (${e.message})');

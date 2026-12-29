@@ -154,7 +154,7 @@ class _State {
   /// Visto hasta este seq en el PC o en una app.
   int seen = 0;
 
-  /// Estado tal como lo da herdr (los hooks no lo tocan): `idle` es terminado
+  /// Estado derivado de herdr-core (los hooks no lo tocan): `idle` es parado
   /// y ya visto en el PC; `done`, terminado sin ver.
   SessionStatus? herdrStatus;
 }
@@ -221,7 +221,12 @@ class SessionStore {
   }
 
   /// Crea o actualiza una sesión. Los campos null no pisan lo que ya hay.
-  void upsertSession(
+  ///
+  /// Un pane es de una sola sesión. Con [fromHerdr] manda el registro de Claude
+  /// Code: la que tuviera [paneId] (la de antes de un `/clear`) se retira y se
+  /// devuelve su id. Sin él (un hook) no se le quita el pane a otra: un
+  /// `claude -p` lanzado desde una sesión hereda su terminal.
+  List<String> upsertSession(
     String sessionId, {
     String? paneId,
     String? workspaceId,
@@ -237,6 +242,23 @@ class SessionStore {
     String? tabLabel,
     int? tabNumber,
   }) {
+    final displaced = <String>[];
+    if (paneId != null) {
+      final others = [
+        for (final o in _sessions.values)
+          if (o.info.paneId == paneId && o.info.sessionId != sessionId) o,
+      ];
+      if (fromHerdr != true && others.isNotEmpty) {
+        paneId = null;
+      } else {
+        for (final o in others) {
+          final id = o.info.sessionId;
+          _sessions.remove(id);
+          _events.add(SessionRemoved(id));
+          displaced.add(id);
+        }
+      }
+    }
     var created = false;
     var s = _sessions[sessionId];
     if (s == null) {
@@ -264,6 +286,7 @@ class SessionStore {
     s.info = info;
 
     final structural =
+        displaced.isNotEmpty ||
         created ||
         before.paneId != info.paneId ||
         before.workspaceId != info.workspaceId ||
@@ -280,6 +303,7 @@ class SessionStore {
       if (!created) _events.add(StatusChanged(sessionId, status));
     }
     if (structural) _events.add(const SessionsChanged());
+    return displaced;
   }
 
   void setStatus(String sessionId, SessionStatus status) {
@@ -291,10 +315,6 @@ class SessionStore {
 
   // ------------------------------------------------------------- visto
 
-  /// Pane enfocado ahora en el PC (null si no es de una sesión o no se sabe).
-  String? get focusedPane => _focusedPane;
-  String? _focusedPane;
-
   SessionStatus? herdrStatusOf(String sessionId) =>
       _sessions[sessionId]?.herdrStatus;
 
@@ -304,14 +324,6 @@ class SessionStore {
     if (s == null) return;
     s.herdrStatus = status;
     if (status == SessionStatus.idle) _advanceSeen(s, s.seq);
-  }
-
-  /// El PC enfoca [paneId]: lo que tenga su sesión queda visto.
-  void setFocusedPane(String? paneId) {
-    _focusedPane = paneId;
-    final sid = paneId == null ? null : sessionIdForPane(paneId);
-    final s = sid == null ? null : _sessions[sid];
-    if (s != null) _advanceSeen(s, s.seq);
   }
 
   /// Visto hasta [seq] (no pasa del último seq). Devuelve si avanzó.
@@ -457,10 +469,12 @@ class SessionStore {
     final stored = withSeq(draft, ++s.seq);
     _put(s, stored);
     _events.add(ItemAppended(stored));
-    // Lo que llega a una sesión que se está mirando en el PC ya está visto.
+    // Lo que llega a una sesión ya vista en el PC queda visto. Los hooks
+    // avisan antes que herdr de que empieza un turno: lo de un turno en curso
+    // (o parado en un diálogo) no se marca.
     if (s.herdrStatus == SessionStatus.idle &&
-        s.info.paneId != null &&
-        s.info.paneId == _focusedPane) {
+        s.info.status != SessionStatus.working &&
+        s.info.status != SessionStatus.blocked) {
       _advanceSeen(s, s.seq);
     }
 

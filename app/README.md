@@ -1,7 +1,7 @@
 # therd (app)
 
 App móvil (Flutter, Android) de therd: vista de chat para Claude Code dentro de
-herdr. Se conecta al daemon de therd (ver `../daemon`) por WebSocket, normalmente
+herdr-app (con las terminales en herdr-core). Se conecta al daemon de therd (ver `../daemon`) por WebSocket, normalmente
 a través de Tailscale. Visión general del proyecto en el [README raíz](../README.md).
 
 ## Compilar

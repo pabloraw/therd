@@ -4,7 +4,7 @@ import 'dart:math';
 
 import 'package:path/path.dart' as p;
 
-/// Rutas inyectables (HOME de Claude, config de therd, socket de herdr).
+/// Rutas inyectables (HOME de Claude, config de therd, socket de herdr-core).
 class TherdPaths {
   TherdPaths({
     required this.home,
@@ -15,12 +15,12 @@ class TherdPaths {
     String? imagesDir,
   }) : claudeDir = claudeDir ?? p.join(home, '.claude'),
        configDir = configDir ?? p.join(home, '.config', 'therd'),
-       herdrSocket =
-           herdrSocket ?? p.join(home, '.config', 'herdr', 'herdr.sock'),
+       herdrSocket = herdrSocket ?? defaultHerdrSocket(const {}),
        uploadsDir = uploadsDir ?? p.join(home, '.cache', 'therd', 'uploads'),
        imagesDir = imagesDir ?? p.join(home, '.cache', 'therd', 'images');
 
-  /// Resuelve por orden: flags, variables de entorno THERD_*, HOME.
+  /// Resuelve por orden: flags, variables de entorno THERD_*, HOME. El socket:
+  /// flag, `HC_SOCKET` y el del runtime del usuario.
   factory TherdPaths.resolve({
     String? home,
     String? claudeDir,
@@ -34,7 +34,8 @@ class TherdPaths {
       home: h,
       claudeDir: claudeDir ?? e['THERD_CLAUDE_DIR'],
       configDir: configDir ?? e['THERD_CONFIG_DIR'],
-      herdrSocket: herdrSocket ?? e['HERDR_SOCKET_PATH'],
+      herdrSocket:
+          herdrSocket ?? _nonEmpty(e['HC_SOCKET']) ?? defaultHerdrSocket(e),
       uploadsDir: e['THERD_UPLOADS_DIR'],
       imagesDir: e['THERD_IMAGES_DIR'],
     );
@@ -52,7 +53,37 @@ class TherdPaths {
   /// [uploadsDir]: se poda, así que no puede compartir carpeta con nada ajeno.
   final String imagesDir;
 
+  /// Socket de la sesión por defecto de herdr-core:
+  /// `$XDG_RUNTIME_DIR/herdr-core`, o `/run/user/<uid>` si falta la variable.
+  static String defaultHerdrSocket(Map<String, String> env) => p.join(
+    _nonEmpty(env['XDG_RUNTIME_DIR']) ?? '/run/user/$_uid',
+    'herdr-core',
+    'default.sock',
+  );
+
+  static String? _nonEmpty(String? v) => v == null || v.isEmpty ? null : v;
+
+  static final String _uid = _readUid();
+
+  /// Dart no da el uid: sale de /proc o, si no hay, de `id -u`.
+  static String _readUid() {
+    try {
+      final line = File(
+        '/proc/self/status',
+      ).readAsLinesSync().firstWhere((l) => l.startsWith('Uid:'));
+      return line.split(RegExp(r'\s+'))[1];
+    } catch (_) {}
+    try {
+      final r = Process.runSync('id', ['-u']);
+      if (r.exitCode == 0) return '${r.stdout}'.trim();
+    } catch (_) {}
+    return '0';
+  }
+
   String get settingsFile => p.join(claudeDir, 'settings.json');
+
+  /// Registro de sesiones vivas de Claude Code.
+  String get sessionsDir => p.join(claudeDir, 'sessions');
   String get projectsDir => p.join(claudeDir, 'projects');
   String get configFile => p.join(configDir, 'config.json');
   String get pushFile => p.join(configDir, 'push.json');

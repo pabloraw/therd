@@ -1,6 +1,6 @@
 import 'package:therd_protocol/protocol.dart';
 
-/// Evento de hook de Claude Code (cuerpo POST) más la cabecera de pane.
+/// Evento de hook de Claude Code (cuerpo POST) más la cabecera de terminal.
 class HookEvent {
   HookEvent({
     required this.name,
@@ -23,7 +23,10 @@ class HookEvent {
         transcriptPath: j['transcript_path'] as String?,
         cwd: j['cwd'] as String?,
         permissionMode: j['permission_mode'] as String?,
-        paneId: (paneId == null || paneId.isEmpty) ? null : paneId,
+        // Las direcciones con '/' son de otra máquina: no es nuestra.
+        paneId: (paneId == null || paneId.isEmpty || paneId.contains('/'))
+            ? null
+            : paneId,
         toolName: j['tool_name'] as String?,
         toolInput: asMap(j['tool_input']),
         toolUseId: j['tool_use_id'] as String?,
@@ -36,6 +39,8 @@ class HookEvent {
   final String? transcriptPath;
   final String? cwd;
   final String? permissionMode;
+
+  /// Terminal de herdr-core (`t7`), de la cabecera `X-Hc-Terminal`.
   final String? paneId;
   final String? toolName;
   final Map<String, dynamic> toolInput;

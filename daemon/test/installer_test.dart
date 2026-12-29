@@ -118,8 +118,9 @@ void main() {
     expect(perm['url'], 'http://127.0.0.1:24600/hook');
     expect(perm['timeout'], 180);
     expect(perm['headers']['Authorization'], r'Bearer $THERD_TOKEN');
-    expect(perm['headers']['X-Herdr-Pane'], r'$HERDR_PANE_ID');
-    expect(perm['allowedEnvVars'], ['HERDR_PANE_ID', 'THERD_TOKEN']);
+    expect(perm['headers']['X-Hc-Terminal'], r'$HC_TERMINAL_ID');
+    expect(perm['headers'].containsKey('X-Herdr-Pane'), isFalse);
+    expect(perm['allowedEnvVars'], ['HC_TERMINAL_ID', 'THERD_TOKEN']);
     final stop = (hooks['Stop'] as List).single['hooks'][0] as Map;
     expect(stop['timeout'], 5);
     expect(stop.containsKey('onFailure'), isFalse);
@@ -130,7 +131,7 @@ void main() {
     inst.install(literalToken: 'abc123');
     final h = (read()['hooks']['Stop'] as List).single['hooks'][0] as Map;
     expect(h['headers']['Authorization'], 'Bearer abc123');
-    expect(h['allowedEnvVars'], ['HERDR_PANE_ID']);
+    expect(h['allowedEnvVars'], ['HC_TERMINAL_ID']);
   });
 
   test('es idempotente: la segunda vez no cambia nada ni crea otra copia', () {
@@ -151,6 +152,34 @@ void main() {
     final hooks = read()['hooks'] as Map;
     expect(hooks['Stop'], hasLength(1));
     expect(jsonEncode(hooks['Stop']), contains(':34600/'));
+  });
+
+  test('reinstalar reemplaza los hooks antiguos con X-Herdr-Pane', () {
+    real.writeAsStringSync(
+      jsonEncode({
+        'hooks': {
+          for (final e in hookEvents)
+            e: [
+              {
+                'hooks': [
+                  {
+                    'type': 'http',
+                    'url': 'http://127.0.0.1:24600/hook',
+                    'headers': {
+                      'X-Herdr-Pane': r'$HERDR_PANE_ID',
+                      managedHeader: '1',
+                    },
+                    'allowedEnvVars': ['HERDR_PANE_ID'],
+                  },
+                ],
+              },
+            ],
+        },
+      }),
+    );
+    expect(inst.install().changed, isTrue);
+    expect(real.readAsStringSync(), isNot(contains('HERDR_PANE_ID')));
+    expect(read()['hooks'], jsonDecode(jsonEncode(buildHooks())));
   });
 
   test('uninstall quita solo lo nuestro y deja el resto', () {

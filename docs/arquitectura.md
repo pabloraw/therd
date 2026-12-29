@@ -6,7 +6,7 @@ especificación original está en [INVESTIGACION.md](../INVESTIGACION.md).
 ## Piezas
 
 ```
-Claude Code ──hooks HTTP──▶ therd serve ◀──API por socket── herdr
+Claude Code ──hooks HTTP──▶ therd serve ◀──JSON-RPC por socket── herdr-core ◀── herdr-app
      │                       │    ▲
      └── transcript JSONL ───┘    │ WebSocket (Tailscale, token)
                                   ▼
@@ -18,10 +18,38 @@ Claude Code ──hooks HTTP──▶ therd serve ◀──API por socket── 
   conectada, para contestarlos desde el móvil.
 - **Transcript** (`transcript_tailer.dart`, `transcript_parser.dart`): el daemon sigue el JSONL
   de cada sesión en `~/.claude/projects` y lo convierte en items de chat.
-- **herdr** (`herdr_client.dart`): da el estado de cada agente, el pane donde vive y permite
-  escribirle (`agent.prompt`) y leer o pulsar teclas en su pantalla.
+- **herdr-core** (`herdr_client.dart`): el proceso que mantiene las terminales (`hc`). Da el
+  estado de cada una y permite escribirle (`terminal.send`), leer su pantalla (`terminal.read`),
+  pulsar teclas (`terminal.keys`), abrirla y cerrarla (`terminal.run`, `terminal.kill`).
+  herdr-app es la ventana que las ordena en spaces y tabs.
 - **App** (`app_server.dart`): WebSocket en la IP de Tailscale con el token de emparejado. El
   protocolo está en `packages/protocol/`.
+
+## herdr-core y herdr-app
+
+**Terminales.** Cada sesión vive en una terminal de herdr-core, con una dirección como `t7` (en
+el protocolo con la app sigue llamándose `paneId`). El daemon se suscribe a `events.subscribe`,
+que manda un snapshot, los cambios y un latido cada 15 s, y además refresca la lista cada cierto
+tiempo, porque no hay un evento fiable del cambio de programa en primer plano. Las terminales de
+otras máquinas (`maquina/t7`) se descartan.
+
+**Qué sesión corre en cada terminal.** herdr-core no lo sabe. Sale del registro de Claude Code,
+`~/.claude/sessions/<pid>.json` (`claude_sessions.dart`): se cruza su pid con el del programa en
+primer plano de la terminal y, si no coincide, con la variable `HC_TERMINAL_ID` del proceso. Los
+hooks la mandan además en la cabecera `X-Hc-Terminal`.
+
+**Spaces y tabs.** Salen del documento `herdr-app` que guarda herdr-core (`doc.get`) y de las
+etiquetas `herdr.space` y `herdr.tab` de cada terminal. El documento no tiene esquema publicado:
+lo que no se entiende se omite.
+
+**Abrir desde el móvil.** Una sesión nueva es `terminal.run` de `claude` en una tab nueva del
+space, sin robar el foco en el PC; al salir Claude queda la shell. Los worktrees se crean y se
+quitan con git (`worktrees.dart`), en la carpeta de worktrees de herdr-app (por defecto
+`~/.herdr/worktrees`), nunca con `--force`.
+
+**Escribir.** Antes de cada envío de texto o teclas se comprueba que Claude Code sigue en primer
+plano en esa terminal. Si no, no se escribe nada: en una shell, el texto se ejecutaría como una
+orden.
 
 ## Imágenes
 
@@ -75,17 +103,16 @@ y su respuesta en Markdown.
 Una sesión que termina se pinta en azul («sin leer») hasta que se mira, y se mira en
 cualquiera de los dos sitios:
 
-- **En el PC.** herdr distingue `done` (terminada sin ver) de `idle` (vista) y avisa al
-  enfocar un pane. Cuando herdr da una sesión por vista, o se enfoca su pane, el daemon
-  la apunta como vista hasta su último item y lo reparte a las apps (`seenSeq` en la
-  sesión y mensaje `seen`). Lo que llega a la sesión que se tiene delante en el PC también
-  queda visto.
+herdr-core deja una terminal en `done` aunque ya se haya mirado. Lo visto es la etiqueta
+`herdr.seen` de la terminal, con el número del último turno visto: una sesión está sin ver si
+está en `done` y su turno es posterior a esa etiqueta.
+
+- **En el PC.** herdr-app escribe la etiqueta al mirar la terminal. Cuando la sesión pasa así a
+  vista, el daemon la apunta como vista hasta su último item y lo reparte a las apps (`seenSeq`
+  en la sesión y mensaje `seen`).
 - **En el móvil.** Con el chat abierto, la app guarda lo visto en el teléfono y se lo dice
-  al daemon (`mark_seen`). Si herdr tiene la sesión en `done` y la app ya ha visto todo,
-  el daemon enfoca ese pane en el PC y vuelve al que había (`pane.current` y
-  `pane.focus`): herdr solo marca algo como visto al enfocarlo. Se ve un parpadeo de una
-  fracción de segundo, y solo cuando la sesión estaba sin ver en el PC. Si se está
-  tecleando en el PC justo en ese momento, alguna tecla puede ir al otro pane.
+  al daemon (`mark_seen`). Si la sesión está sin ver y la app ya ha visto todo, el daemon
+  escribe `herdr.seen` (`terminal.label`) y herdr-app la pasa a vista, sin mover el foco.
 
 La lógica está en `daemon/lib/src/seen_sync.dart` y en la parte «visto» de
 `daemon/lib/src/session_store.dart`. Lo visto vive en memoria del daemon; si se reinicia,

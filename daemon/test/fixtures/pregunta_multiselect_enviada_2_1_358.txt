@@ -1,0 +1,14 @@
+
+❯ Usa AskUserQuestion con UNA pregunta multiSelect true: "¿Qué frutas?" con opciones Pera, Uva y Kiwi. Luego repite
+  literalmente mi respuesta.
+
+● Answered Claude's questions:
+  ⎿  · ¿Qué frutas? → Pera, Mango ñu: ¿sí?
+
+✶ Percolating… (1s · ↓ 162 tokens)
+  ⎿  Tip: Use /config to change your default permission mode (including Plan Mode)
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏸ manual mode on · esc to interrupt

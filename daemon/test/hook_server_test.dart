@@ -58,13 +58,13 @@ void main() {
   Future<HttpClientResponse> post(
     Map<String, dynamic> body, {
     String auth = 'Bearer $token',
-    String? pane = 'w1:p1',
+    String? pane = 't1',
   }) async {
     final req = await client.postUrl(
       Uri.parse('http://127.0.0.1:${server.port}/hook'),
     );
     req.headers.set('Authorization', auth);
-    if (pane != null) req.headers.set('X-Herdr-Pane', pane);
+    if (pane != null) req.headers.set('X-Hc-Terminal', pane);
     req.headers.contentType = ContentType.json;
     req.write(jsonEncode(body));
     return req.close();
@@ -175,7 +175,7 @@ void main() {
       });
       expect(r.statusCode, 204);
       await waitFor(() => store.itemsOf('s1').isNotEmpty, what: 'prompt');
-      expect(store.info('s1')!.paneId, 'w1:p1');
+      expect(store.info('s1')!.paneId, 't1');
       expect(store.info('s1')!.status, SessionStatus.working);
       expect((store.itemsOf('s1').single as UserPromptItem).text, 'haz algo');
 
@@ -502,5 +502,24 @@ void main() {
       await f;
       expect(store.info('s1')!.status, SessionStatus.working);
     });
+  });
+
+  test('la cabecera da la terminal solo si la sesión aún no tiene', () async {
+    Future<String?> paneAfter(String sid, String? header) async {
+      await (await post({
+        'hook_event_name': 'SessionStart',
+        'session_id': sid,
+      }, pane: header)).drain<void>();
+      await waitFor(() => store.info(sid) != null);
+      return store.info(sid)!.paneId;
+    }
+
+    // Vacía o de otra máquina: no vale.
+    expect(await paneAfter('vacia', ''), isNull);
+    expect(await paneAfter('remota', 'maquina/t7'), isNull);
+    expect(await paneAfter('local', 't7'), 't7');
+    // La del registro (ya puesta) manda sobre la cabecera.
+    store.upsertSession('registro', paneId: 't2');
+    expect(await paneAfter('registro', 't9'), 't2');
   });
 }

@@ -12,7 +12,7 @@ import 'notifier.dart';
 import 'pair.dart';
 
 const String usage = '''
-therd: vista de chat para Claude Code en herdr.
+therd: vista de chat para Claude Code en herdr-core.
 
 Uso: therd <comando> [opciones]
 
@@ -21,7 +21,7 @@ Comandos:
   install      Instala los hooks en ~/.claude/settings.json (--dry-run para ver el diff)
   uninstall    Quita los hooks de therd sin tocar los demás
   pair         Imprime el QR y la URL de emparejamiento para la app
-  doctor       Diagnóstico: herdr, ntfy, Tailscale, puertos, hooks y Moshi
+  doctor       Diagnóstico: herdr-core, ntfy, Tailscale, puertos, hooks y Moshi
   notify-test  Manda una notificación de prueba al ntfy configurado
 ''';
 
@@ -37,7 +37,9 @@ ArgParser _common(ArgParser p) => p
   )
   ..addOption(
     'herdr-socket',
-    help: 'Socket de herdr (por defecto \$HERDR_SOCKET_PATH)',
+    help:
+        'Socket de herdr-core (por defecto \$HC_SOCKET o '
+        '\$XDG_RUNTIME_DIR/herdr-core/default.sock)',
   )
   ..addOption('hook-port', help: 'Puerto HTTP de hooks (por defecto 24600)')
   ..addOption(

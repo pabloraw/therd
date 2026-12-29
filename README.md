@@ -1,24 +1,24 @@
 # therd
 
-Vista de chat para Claude Code dentro de [herdr](https://herdr.dev), desde el móvil. Sin
-terminal: ves cada sesión como un chat, le escribes, la paras y contestas permisos, preguntas
+Vista de chat para Claude Code dentro de [herdr](https://herdr.dev) (la app herdr-app, con las
+terminales en herdr-core), desde el móvil. Sin terminal: ves cada sesión como un chat, le escribes, la paras y contestas permisos, preguntas
 y planes desde Android, también desde la notificación con el móvil bloqueado.
 
 Un daemon en el PC junta los hooks HTTP de Claude Code, el transcript JSONL de cada sesión y la
-API por socket de herdr. La app Flutter se conecta a él por WebSocket a través de
+API por socket de herdr-core. La app Flutter se conecta a él por WebSocket a través de
 [Tailscale](https://tailscale.com); nada sale de tu red.
 
 Es un proyecto personal y no oficial: no tiene relación con Anthropic.
 
 <p align="center">
-  <img src="docs/img/sesiones.png" alt="Lista de sesiones agrupadas por workspace" width="280">
+  <img src="docs/img/sesiones.png" alt="Lista de sesiones agrupadas por space" width="280">
   &nbsp;
   <img src="docs/img/chat.png" alt="Chat de una sesión con herramientas y un permiso pendiente" width="280">
 </p>
 
 ## Qué hace
 
-- Lista las sesiones de Claude Code agrupadas por workspace de herdr, con su estado en vivo
+- Lista las sesiones de Claude Code agrupadas por space de herdr-app, con su estado en vivo
   (trabajando, esperando, terminada sin leer).
 - Chat de cada sesión: mensajes, razonamiento plegado, tarjetas por herramienta (diff de las
   ediciones, comando y salida de Bash, capturas) y subagentes con su actividad.
@@ -32,8 +32,11 @@ Es un proyecto personal y no oficial: no tiene relación con Anthropic.
 
 ## Requisitos
 
-- Linux con [herdr](https://herdr.dev), donde corren las sesiones de Claude Code.
-- Claude Code reciente (con hooks HTTP).
+- Linux con [herdr](https://herdr.dev): herdr-core (`hc`), donde corren las sesiones de Claude
+  Code, y herdr-app, que las ordena en spaces y tabs. Probado con `hc` 0.1.23. La TUI de herdr
+  ya no está soportada.
+- Claude Code reciente (con hooks HTTP). Probado con la 2.1.358.
+- git, para crear y quitar worktrees desde el móvil.
 - [Tailscale](https://tailscale.com) en el PC y en el móvil, en la misma tailnet.
 - [Dart SDK](https://dart.dev/get-dart) 3.10 o superior para compilar el daemon.
 - [Flutter](https://docs.flutter.dev/get-started/install) (Dart 3.10.7 o superior) y el SDK de
@@ -64,7 +67,7 @@ Añade los hooks de therd a `~/.claude/settings.json` sin tocar los que ya tenga
 de seguridad al lado. `therd uninstall` los quita.
 
 Los hooks mandan el token en la variable `THERD_TOKEN`. Expórtala en el shell donde arranca
-herdr (por ejemplo en `~/.zshrc` o `~/.bashrc`):
+Claude Code (por ejemplo en `~/.zshrc` o `~/.bashrc`):
 
 ```sh
 export THERD_TOKEN=$(jq -r .token ~/.config/therd/config.json)
@@ -75,7 +78,9 @@ daemon rechaza cualquier hook con un token distinto. Si prefieres no usar la var
 `therd install --literal-token` escribe el token en `settings.json`.
 
 Las sesiones de Claude Code que ya estaban abiertas leen los hooks al arrancar: hay que
-reabrirlas (`claude --resume`).
+reabrirlas (`claude --resume`). Si vienes de una versión de therd para la TUI de herdr, repite
+`therd install`: los hooks antiguos no dicen en qué terminal de herdr-core está la sesión, y
+`therd doctor` lo avisa.
 
 > Alternativa: `plugin/` es un plugin de Claude Code con los mismos hooks, para quien prefiera
 > gestionarlos como plugin. Usa también `THERD_TOKEN` y el puerto 24600.
@@ -102,8 +107,9 @@ journalctl --user -u therd -f   # log
 Si el servicio puede arrancar antes que Tailscale, fija `bindHost` con tu IP de Tailscale en
 `config.json`: así espera a que exista en vez de quedarse escuchando solo en `127.0.0.1`.
 
-`therd doctor` revisa la instalación: herdr, Tailscale, puertos, hooks, permisos del config y
-ntfy.
+`therd doctor` revisa la instalación: herdr-core (socket, versión y documento de herdr-app),
+terminales con Claude Code sin sesión registrada, Tailscale, puertos, hooks, permisos del config
+y ntfy.
 
 ### 4. Instalar la app
 
@@ -128,7 +134,7 @@ therd pair
 ```
 
 Saca un QR y la URL `therd://<ip-de-tailscale>:24601?token=…`. En la app, «Escanear QR», o pega
-host, puerto y token a mano. Desde ese momento la app ve las sesiones de herdr.
+host, puerto y token a mano. Desde ese momento la app ve las sesiones de herdr-core.
 
 ### 6. Notificaciones (opcional)
 
@@ -158,14 +164,16 @@ leer):
 | `ntfy` | sin notificaciones | `url`, `topic` y `token` opcional del servidor ntfy. |
 
 Los puertos, el bind y el timeout también se pasan como opciones de `therd serve`
-(`--hook-port`, `--app-port`, `--bind` y `--pending-timeout`). Variables de entorno:
+(`--hook-port`, `--app-port`, `--bind` y `--pending-timeout`). El socket de herdr-core sale de
+`--herdr-socket`, de `HC_SOCKET` o, si no, de `$XDG_RUNTIME_DIR/herdr-core/default.sock`.
+Variables de entorno:
 
 | Variable | Para |
 |---|---|
 | `THERD_TOKEN` | Token que mandan los hooks. |
 | `THERD_CONFIG_DIR` | Carpeta de config (`~/.config/therd`). |
 | `THERD_CLAUDE_DIR` | Carpeta de Claude Code (`~/.claude`). |
-| `HERDR_SOCKET_PATH` | Socket de herdr (`~/.config/herdr/herdr.sock`). |
+| `HC_SOCKET` | Socket de herdr-core (`$XDG_RUNTIME_DIR/herdr-core/default.sock`). |
 | `THERD_UPLOADS_DIR` | Imágenes enviadas desde la app (`~/.cache/therd/uploads`). |
 | `THERD_IMAGES_DIR` | Imágenes de los transcripts (`~/.cache/therd/images`). |
 
@@ -184,8 +192,12 @@ Los puertos, el bind y el timeout también se pasan como opciones de `therd serv
 - Las respuestas desde el móvil a diálogos del terminal se pulsan como teclas y dependen de los
   textos de Claude Code (capturas en `daemon/test/fixtures/`). Una actualización de Claude Code
   puede romperlas.
-- El formato del transcript es interno de Claude Code y puede cambiar.
-- Las sesiones fuera de herdr se ven, pero no se les puede escribir desde el móvil.
+- El formato del transcript y el registro de sesiones (`~/.claude/sessions`) son internos de
+  Claude Code y pueden cambiar.
+- Las sesiones fuera de herdr-core se ven, pero no se les puede escribir desde el móvil.
+- Solo salen las terminales de este ordenador. Las de otras máquinas conectadas a herdr-core las
+  atiende el therd de cada una.
+- therd solo escribe en una terminal si Claude Code sigue en primer plano.
 
 ## Desarrollo
 

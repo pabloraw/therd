@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:path/path.dart' as path;
 import 'package:therd_protocol/protocol.dart';
 
 import 'herdr_client.dart';
@@ -12,6 +13,7 @@ import 'push_registry.dart';
 import 'seen_sync.dart';
 import 'session_store.dart';
 import 'uploads.dart';
+import 'worktrees.dart';
 
 class _Client {
   _Client(this.ws);
@@ -19,6 +21,12 @@ class _Client {
   bool authed = false;
   final Set<String> subs = {};
   Timer? authTimer;
+}
+
+/// El worktree no se puede tocar; [message] se enseña tal cual en la app.
+class _Refused implements Exception {
+  _Refused(this.message);
+  final String message;
 }
 
 /// WebSocket para las apps: autenticado por token, protocolo de therd_protocol.
@@ -35,13 +43,15 @@ class AppServer {
     this.port = 24601,
     this.authTimeout = const Duration(seconds: 10),
     this.interruptDelay = const Duration(milliseconds: 300),
+    this.closeTimeout = const Duration(seconds: 10),
+    Worktrees? worktrees,
     this.push,
     this.seen,
     this.uploads,
     this.images,
     this.maxPreAuthBytes = 64 << 10,
     this.maxMessageBytes = defaultMaxMessageBytes,
-  });
+  }) : worktrees = worktrees ?? Worktrees();
 
   /// 4 imágenes de 15 MB en base64 (4/3) más margen para el JSON.
   static const defaultMaxMessageBytes = 4 * (15 << 20) * 4 ~/ 3 + (1 << 20);
@@ -79,6 +89,10 @@ class AppServer {
   int port;
   final Duration authTimeout;
   final Duration interruptDelay;
+
+  /// Cuánto se espera a que mueran las terminales de un worktree a quitar.
+  final Duration closeTimeout;
+  final Worktrees worktrees;
 
   HttpServer? _server;
   final List<HttpServer> _lanServers = [];
@@ -463,51 +477,88 @@ class AppServer {
     return null;
   }
 
-  /// Abre Claude en una tab nueva del workspace o, con rama, en un worktree
-  /// nuevo. Solo en workspaces que herdr ya lista: la app no elige rutas.
-  Future<void> _openSession(_Client c, OpenSessionMessage m) async {
-    final ws = _workspace(m.workspaceId);
-    if (ws == null) {
-      return _error(
-        c,
-        ErrorCode.badRequest,
-        'Ese workspace ya no está abierto en herdr.',
-        requestId: m.opId,
-      );
+  /// Carpeta en la que trabaja un workspace: la viva de su primera terminal (en
+  /// el orden de las tabs) y, si no tiene ninguna, la de nacimiento del space.
+  Future<String?> _workspaceDir(
+    String workspaceId,
+    List<HerdrAgent> agents,
+  ) async {
+    final space = (await herdr.spaceList())
+        .where((s) => s.id == workspaceId)
+        .firstOrNull;
+    int position(HerdrAgent a) {
+      final i = space?.tabs.indexWhere((t) => t.id == a.tabId) ?? -1;
+      return i < 0 ? 1 << 30 : i;
     }
+
+    HerdrAgent? first;
+    for (final a in agents) {
+      if (a.workspaceId != workspaceId) continue;
+      if ((a.foregroundCwd ?? a.cwd) == null) continue;
+      if (first == null || position(a) < position(first)) first = a;
+    }
+    return first?.foregroundCwd ?? first?.cwd ?? space?.folder;
+  }
+
+  /// Abre Claude en una tab nueva del workspace o, con rama, en un worktree
+  /// nuevo con su propio space. Solo en workspaces que herdr ya lista: la app
+  /// no elige rutas.
+  Future<void> _openSession(_Client c, OpenSessionMessage m) async {
+    void reject(String message) =>
+        _error(c, ErrorCode.badRequest, message, requestId: m.opId);
+    final ws = _workspace(m.workspaceId);
+    if (ws == null) return reject('Ese workspace ya no está abierto en herdr.');
     final branch = m.branch?.trim() ?? '';
     final base = m.base?.trim() ?? '';
     if (branch.contains(RegExp(r'\s'))) {
-      return _error(
-        c,
-        ErrorCode.badRequest,
-        'El nombre de la rama no puede llevar espacios.',
-        requestId: m.opId,
-      );
+      return reject('El nombre de la rama no puede llevar espacios.');
     }
+    final prompt = m.prompt?.trim() ?? '';
     var workspaceId = ws.workspaceId;
     String? pane;
     try {
+      final dir = await _workspaceDir(workspaceId, await herdr.agentList());
+      if (dir == null) {
+        return reject('No se sabe en qué carpeta está ese workspace.');
+      }
+      final String cwd;
       if (branch.isNotEmpty) {
-        final r = await herdr.worktreeCreate(
-          ws.workspaceId,
-          branch: branch,
+        cwd = await worktrees.create(
+          dir,
+          branch,
           base: base.isEmpty ? null : base,
         );
-        workspaceId = r.workspaceId;
-        pane = r.paneId;
+        workspaceId = HerdrClient.newSpaceId();
       } else {
-        pane = await herdr.tabCreate(ws.workspaceId);
+        cwd = (await worktrees.info(dir))?.checkout ?? dir;
       }
-      await herdr.startClaude(pane);
+      pane = await herdr.runClaude(cwd: cwd, workspaceId: workspaceId);
+      await herdr.waitReady(pane);
+    } on WorktreeException catch (e) {
+      Log.warn('No se pudo crear el worktree: ${e.message}');
+      return _error(
+        c,
+        ErrorCode.actionFailed,
+        'No se pudo crear el worktree: ${e.message}',
+        requestId: m.opId,
+      );
     } on HerdrException catch (e) {
       Log.warn('No se pudo abrir la sesión: ${e.message}');
-      // Una tab recién creada sin Claude no sirve: se cierra. El worktree se
-      // queda (puede tener ya la rama creada).
-      if (pane != null && branch.isEmpty) {
+      // Con un diálogo abierto (p. ej. «trust this folder») Claude está vivo y
+      // se puede contestar en el PC. En otro caso una tab sin Claude no sirve:
+      // se cierra. El worktree se queda (puede tener ya la rama creada).
+      if (pane != null && branch.isEmpty && !e.isBlocked) {
         unawaited(herdr.paneClose(pane).catchError((Object _) {}));
       }
-      return _actionError(c, 'No se pudo abrir la sesión', e, m.opId);
+      final unsent = e.isBlocked && prompt.isNotEmpty
+          ? ' El mensaje inicial no se ha enviado.'
+          : '';
+      return _error(
+        c,
+        ErrorCode.actionFailed,
+        '${_actionText('No se pudo abrir la sesión', e)}$unsent',
+        requestId: m.opId,
+      );
     }
     _send(
       c,
@@ -517,12 +568,23 @@ class AppServer {
         workspaceId: workspaceId,
       ),
     );
-    final prompt = m.prompt?.trim() ?? '';
     if (prompt.isEmpty) return;
     try {
       await herdr.prompt(pane, prompt);
     } on HerdrException catch (e) {
       _herdrError(c, e);
+    }
+  }
+
+  /// La terminal ya no está: para cerrarla no hay nada que hacer.
+  static bool _isGone(HerdrException e) =>
+      e.code == 'finished' || e.code == 'not_found';
+
+  Future<void> _close(String pane) async {
+    try {
+      await herdr.paneClose(pane);
+    } on HerdrException catch (e) {
+      if (!_isGone(e)) rethrow;
     }
   }
 
@@ -537,12 +599,14 @@ class AppServer {
       );
     }
     try {
-      await herdr.paneClose(pane);
+      await _close(pane);
     } on HerdrException catch (e) {
       _actionError(c, 'No se pudo cerrar la sesión', e, m.sessionId);
     }
   }
 
+  /// Quita el worktree de un workspace. Todo lo que puede impedirlo se
+  /// comprueba antes de cerrar nada.
   Future<void> _removeWorktree(_Client c, RemoveWorktreeMessage m) async {
     final ws = _workspace(m.workspaceId);
     if (ws == null || !ws.isLinkedWorktree) {
@@ -553,62 +617,134 @@ class AppServer {
         requestId: m.workspaceId,
       );
     }
+    const dirty = 'El worktree tiene cambios sin commitear; no se ha quitado.';
+    void fail(String message) =>
+        _error(c, ErrorCode.actionFailed, message, requestId: m.workspaceId);
     try {
-      await herdr.worktreeRemove(ws.workspaceId);
-    } on HerdrException catch (e) {
-      final dirty = RegExp(
-        r'modified|untracked|uncommitted|dirty',
-        caseSensitive: false,
-      ).hasMatch(e.message);
-      if (dirty) {
-        return _error(
-          c,
-          ErrorCode.actionFailed,
-          'El worktree tiene cambios sin commitear; no se ha quitado.',
-          requestId: m.workspaceId,
+      final agents = await herdr.agentList();
+      final dir = await _workspaceDir(ws.workspaceId, agents);
+      final info = dir == null ? null : await worktrees.info(dir);
+      // La rama que enseñaba la app: si ya es otra, no se adivina cuál quitar.
+      if (info == null ||
+          !info.isLinked ||
+          (ws.branch != null && info.branch != ws.branch)) {
+        throw _Refused(
+          'El worktree de ese workspace ha cambiado; no se ha quitado nada.',
         );
       }
+      await worktrees.checkRemovable(info.checkout);
+      final checkout = _realPath(info.checkout);
+      final mine = <String>{};
+      var others = 0;
+      var away = 0;
+      for (final a in agents) {
+        final own = a.workspaceId == ws.workspaceId;
+        if (own) mine.add(a.paneId);
+        final cwd = a.foregroundCwd ?? a.cwd;
+        if (cwd == null) continue;
+        final real = _realPath(cwd);
+        final inside =
+            path.equals(checkout, real) || path.isWithin(checkout, real);
+        if (own && !inside) away++;
+        if (!own && inside) others++;
+      }
+      // El space puede ser el del repo principal con su primera shell metida
+      // en el worktree: cerrarlo entero mataría trabajo ajeno.
+      if (away > 0) {
+        throw _Refused(
+          'Ese workspace tiene terminales trabajando fuera del worktree; no '
+          'se ha quitado nada.',
+        );
+      }
+      if (others > 0) {
+        throw _Refused(
+          'Hay otras terminales trabajando dentro del worktree; no se ha '
+          'quitado. Ciérralas primero.',
+        );
+      }
+      for (final pane in mine) {
+        await _close(pane);
+      }
+      await _waitClosed(mine);
+      await worktrees.remove(info.checkout);
+    } on _Refused catch (e) {
+      fail(e.message);
+    } on WorktreeException catch (e) {
+      fail(e.dirty ? dirty : 'No se pudo quitar el worktree: ${e.message}');
+    } on HerdrException catch (e) {
       _actionError(c, 'No se pudo quitar el worktree', e, m.workspaceId);
     }
   }
 
+  static String _realPath(String dir) {
+    try {
+      return Directory(dir).resolveSymbolicLinksSync();
+    } on FileSystemException {
+      return path.normalize(dir);
+    }
+  }
+
+  /// Espera a que las terminales [panes] dejen de estar vivas: mientras lo
+  /// estén pueden seguir escribiendo en el worktree.
+  Future<void> _waitClosed(Set<String> panes) async {
+    final end = DateTime.now().add(closeTimeout);
+    while ((await herdr.agentList()).any((a) => panes.contains(a.paneId))) {
+      if (DateTime.now().isAfter(end)) {
+        throw _Refused(
+          'Sus terminales no han terminado de cerrarse; no se ha quitado el '
+          'worktree.',
+        );
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+  }
+
+  static String _actionText(String what, HerdrException e) => switch (e.code) {
+    'unavailable' => '$what: herdr no responde (${e.message}).',
+    'blocked' =>
+      '$what: Claude Code espera una respuesta en el terminal '
+          '(${e.message}). Contéstala en el PC.',
+    'not_claude' => '$what: Claude Code no está en primer plano.',
+    'finished' || 'not_found' => '$what: la terminal ya no existe.',
+    _ => '$what: ${e.message}',
+  };
+
+  // Con requestId siempre, para que la app sepa qué acción falló.
   void _actionError(
     _Client c,
     String what,
     HerdrException e,
     String requestId,
-  ) {
-    // Con requestId siempre, para que la app sepa qué acción falló.
-    _error(
-      c,
-      ErrorCode.actionFailed,
-      e.isUnavailable
-          ? '$what: herdr no responde (${e.message}).'
-          : '$what: ${e.message}',
-      requestId: requestId,
-    );
-  }
+  ) => _error(
+    c,
+    ErrorCode.actionFailed,
+    _actionText(what, e),
+    requestId: requestId,
+  );
 
+  /// Fallo al escribir en una sesión. Los códigos son los que la app entiende
+  /// como rechazo del prompt recién enviado.
   void _herdrError(_Client c, HerdrException e) {
-    if (e.isBlocked) {
-      _error(
-        c,
+    final (code, message) = switch (e.code) {
+      'blocked' => (
         ErrorCode.agentBlocked,
         'Claude espera una respuesta en el terminal. Contéstala antes de enviar un mensaje.',
-      );
-    } else if (e.isUnavailable) {
-      _error(
-        c,
+      ),
+      'unavailable' => (
         ErrorCode.herdrUnavailable,
         'No se puede hablar con herdr. Comprueba que esté en marcha.',
-      );
-    } else {
-      _error(
-        c,
-        ErrorCode.internal,
-        'herdr respondió con un error: ${e.message}',
-      );
-    }
+      ),
+      'not_claude' => (
+        ErrorCode.badRequest,
+        'Claude Code ya no está en primer plano en esa terminal; no se ha escrito nada.',
+      ),
+      'finished' || 'not_found' => (
+        ErrorCode.unknownSession,
+        'La terminal de esta sesión ya no existe.',
+      ),
+      _ => (ErrorCode.internal, 'herdr respondió con un error: ${e.message}'),
+    };
+    _error(c, code, message);
   }
 
   // ------------------------------------------------------------- eventos

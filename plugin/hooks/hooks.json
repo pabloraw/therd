@@ -8,12 +8,12 @@
             "url": "http://127.0.0.1:24600/hook",
             "timeout": 5,
             "headers": {
-              "X-Herdr-Pane": "$HERDR_PANE_ID",
+              "X-Hc-Terminal": "$HC_TERMINAL_ID",
               "Authorization": "Bearer $THERD_TOKEN",
               "X-Therd-Managed": "1"
             },
             "allowedEnvVars": [
-              "HERDR_PANE_ID",
+              "HC_TERMINAL_ID",
               "THERD_TOKEN"
             ]
           }
@@ -28,12 +28,12 @@
             "url": "http://127.0.0.1:24600/hook",
             "timeout": 5,
             "headers": {
-              "X-Herdr-Pane": "$HERDR_PANE_ID",
+              "X-Hc-Terminal": "$HC_TERMINAL_ID",
               "Authorization": "Bearer $THERD_TOKEN",
               "X-Therd-Managed": "1"
             },
             "allowedEnvVars": [
-              "HERDR_PANE_ID",
+              "HC_TERMINAL_ID",
               "THERD_TOKEN"
             ]
           }
@@ -48,12 +48,12 @@
             "url": "http://127.0.0.1:24600/hook",
             "timeout": 180,
             "headers": {
-              "X-Herdr-Pane": "$HERDR_PANE_ID",
+              "X-Hc-Terminal": "$HC_TERMINAL_ID",
               "Authorization": "Bearer $THERD_TOKEN",
               "X-Therd-Managed": "1"
             },
             "allowedEnvVars": [
-              "HERDR_PANE_ID",
+              "HC_TERMINAL_ID",
               "THERD_TOKEN"
             ]
           }
@@ -68,12 +68,12 @@
             "url": "http://127.0.0.1:24600/hook",
             "timeout": 180,
             "headers": {
-              "X-Herdr-Pane": "$HERDR_PANE_ID",
+              "X-Hc-Terminal": "$HC_TERMINAL_ID",
               "Authorization": "Bearer $THERD_TOKEN",
               "X-Therd-Managed": "1"
             },
             "allowedEnvVars": [
-              "HERDR_PANE_ID",
+              "HC_TERMINAL_ID",
               "THERD_TOKEN"
             ]
           }
@@ -88,12 +88,12 @@
             "url": "http://127.0.0.1:24600/hook",
             "timeout": 5,
             "headers": {
-              "X-Herdr-Pane": "$HERDR_PANE_ID",
+              "X-Hc-Terminal": "$HC_TERMINAL_ID",
               "Authorization": "Bearer $THERD_TOKEN",
               "X-Therd-Managed": "1"
             },
             "allowedEnvVars": [
-              "HERDR_PANE_ID",
+              "HC_TERMINAL_ID",
               "THERD_TOKEN"
             ]
           }
@@ -108,12 +108,12 @@
             "url": "http://127.0.0.1:24600/hook",
             "timeout": 5,
             "headers": {
-              "X-Herdr-Pane": "$HERDR_PANE_ID",
+              "X-Hc-Terminal": "$HC_TERMINAL_ID",
               "Authorization": "Bearer $THERD_TOKEN",
               "X-Therd-Managed": "1"
             },
             "allowedEnvVars": [
-              "HERDR_PANE_ID",
+              "HC_TERMINAL_ID",
               "THERD_TOKEN"
             ]
           }
@@ -128,12 +128,12 @@
             "url": "http://127.0.0.1:24600/hook",
             "timeout": 5,
             "headers": {
-              "X-Herdr-Pane": "$HERDR_PANE_ID",
+              "X-Hc-Terminal": "$HC_TERMINAL_ID",
               "Authorization": "Bearer $THERD_TOKEN",
               "X-Therd-Managed": "1"
             },
             "allowedEnvVars": [
-              "HERDR_PANE_ID",
+              "HC_TERMINAL_ID",
               "THERD_TOKEN"
             ]
           }
@@ -148,12 +148,12 @@
             "url": "http://127.0.0.1:24600/hook",
             "timeout": 5,
             "headers": {
-              "X-Herdr-Pane": "$HERDR_PANE_ID",
+              "X-Hc-Terminal": "$HC_TERMINAL_ID",
               "Authorization": "Bearer $THERD_TOKEN",
               "X-Therd-Managed": "1"
             },
             "allowedEnvVars": [
-              "HERDR_PANE_ID",
+              "HC_TERMINAL_ID",
               "THERD_TOKEN"
             ]
           }
@@ -168,12 +168,12 @@
             "url": "http://127.0.0.1:24600/hook",
             "timeout": 5,
             "headers": {
-              "X-Herdr-Pane": "$HERDR_PANE_ID",
+              "X-Hc-Terminal": "$HC_TERMINAL_ID",
               "Authorization": "Bearer $THERD_TOKEN",
               "X-Therd-Managed": "1"
             },
             "allowedEnvVars": [
-              "HERDR_PANE_ID",
+              "HC_TERMINAL_ID",
               "THERD_TOKEN"
             ]
           }
@@ -188,12 +188,12 @@
             "url": "http://127.0.0.1:24600/hook",
             "timeout": 5,
             "headers": {
-              "X-Herdr-Pane": "$HERDR_PANE_ID",
+              "X-Hc-Terminal": "$HC_TERMINAL_ID",
               "Authorization": "Bearer $THERD_TOKEN",
               "X-Therd-Managed": "1"
             },
             "allowedEnvVars": [
-              "HERDR_PANE_ID",
+              "HC_TERMINAL_ID",
               "THERD_TOKEN"
             ]
           }
@@ -208,12 +208,12 @@
             "url": "http://127.0.0.1:24600/hook",
             "timeout": 5,
             "headers": {
-              "X-Herdr-Pane": "$HERDR_PANE_ID",
+              "X-Hc-Terminal": "$HC_TERMINAL_ID",
               "Authorization": "Bearer $THERD_TOKEN",
               "X-Therd-Managed": "1"
             },
             "allowedEnvVars": [
-              "HERDR_PANE_ID",
+              "HC_TERMINAL_ID",
               "THERD_TOKEN"
             ]
           }
@@ -228,12 +228,12 @@
             "url": "http://127.0.0.1:24600/hook",
             "timeout": 5,
             "headers": {
-              "X-Herdr-Pane": "$HERDR_PANE_ID",
+              "X-Hc-Terminal": "$HC_TERMINAL_ID",
               "Authorization": "Bearer $THERD_TOKEN",
               "X-Therd-Managed": "1"
             },
             "allowedEnvVars": [
-              "HERDR_PANE_ID",
+              "HC_TERMINAL_ID",
               "THERD_TOKEN"
             ]
           }
@@ -248,12 +248,12 @@
             "url": "http://127.0.0.1:24600/hook",
             "timeout": 5,
             "headers": {
-              "X-Herdr-Pane": "$HERDR_PANE_ID",
+              "X-Hc-Terminal": "$HC_TERMINAL_ID",
               "Authorization": "Bearer $THERD_TOKEN",
               "X-Therd-Managed": "1"
             },
             "allowedEnvVars": [
-              "HERDR_PANE_ID",
+              "HC_TERMINAL_ID",
               "THERD_TOKEN"
             ]
           }
@@ -268,12 +268,12 @@
             "url": "http://127.0.0.1:24600/hook",
             "timeout": 5,
             "headers": {
-              "X-Herdr-Pane": "$HERDR_PANE_ID",
+              "X-Hc-Terminal": "$HC_TERMINAL_ID",
               "Authorization": "Bearer $THERD_TOKEN",
               "X-Therd-Managed": "1"
             },
             "allowedEnvVars": [
-              "HERDR_PANE_ID",
+              "HC_TERMINAL_ID",
               "THERD_TOKEN"
             ]
           }

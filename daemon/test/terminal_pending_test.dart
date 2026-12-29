@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:test/test.dart';
+import 'package:therd_daemon/src/herdr_client.dart';
 import 'package:therd_daemon/src/hook_event.dart';
 import 'package:therd_daemon/src/hook_router.dart';
 import 'package:therd_daemon/src/pending.dart';
@@ -23,7 +24,7 @@ void main() {
   late FakeTerminal term;
 
   setUp(() {
-    store = SessionStore()..upsertSession('s1', paneId: 'w1:p1');
+    store = SessionStore()..upsertSession('s1', paneId: 't1');
     pendings = PendingManager(timeout: const Duration(seconds: 5));
     hub = TranscriptHub(store);
     term = FakeTerminal(fixture('permiso_bash'));
@@ -56,11 +57,19 @@ void main() {
   }) => HookEvent(
     name: 'PermissionRequest',
     sessionId: 's1',
-    paneId: 'w1:p1',
+    paneId: 't1',
     toolName: tool,
     toolInput: input,
     raw: {'permission_suggestions': suggestions},
   );
+
+  // El diálogo de `permiso_bash` con el comentario de «No» abierto.
+  final commentOpen = fixture('permiso_bash')
+      .replaceFirst('❯ 1. Yes', '  1. Yes')
+      .replaceFirst(
+        RegExp(r' +4\. No\b.*'),
+        ' ❯ 4. No, and tell Claude what to do differently',
+      );
 
   final questions = [
     {
@@ -77,7 +86,7 @@ void main() {
   HookEvent ask() => HookEvent(
     name: 'PreToolUse',
     sessionId: 's1',
-    paneId: 'w1:p1',
+    paneId: 't1',
     toolName: 'AskUserQuestion',
     toolUseId: 'tu-q',
     toolInput: {'questions': questions},
@@ -117,6 +126,7 @@ void main() {
       router.onEvent(permission());
       final p = await waitPending();
       pendings.respondPermission(p.requestId, allow: true);
+      await waitFor(() => term.sent.isNotEmpty);
       await settle();
       expect(term.sent, [
         ['1'],
@@ -154,6 +164,7 @@ void main() {
     test('denegar con mensaje: Down hasta «No», Tab, texto y Enter', () async {
       router.onEvent(permission());
       final p = await waitPending();
+      term.nextScreens.add(commentOpen);
       pendings.respondPermission(
         p.requestId,
         allow: false,
@@ -163,7 +174,6 @@ void main() {
       expect(term.sent, [
         ['Down', 'Down', 'Down', 'Tab'],
         'usa otro nombre',
-        ['Enter'],
       ]);
       final item = store.itemsOf('s1').whereType<PermissionItem>().single;
       expect(item.resolution, Resolution.denied);
@@ -208,7 +218,7 @@ void main() {
         HookEvent(
           name: 'UserPromptSubmit',
           sessionId: 's1',
-          paneId: 'w1:p1',
+          paneId: 't1',
           raw: const {'prompt': 'sigue'},
         ),
       );
@@ -289,7 +299,7 @@ void main() {
         HookEvent(
           name: 'PreToolUse',
           sessionId: 's1',
-          paneId: 'w1:p1',
+          paneId: 't1',
           toolName: 'ExitPlanMode',
           toolUseId: 'tu-plan',
           toolInput: const {'plan': '# Plan\n1. A'},
@@ -299,6 +309,7 @@ void main() {
       expect(p.kind, PendingKind.plan);
       expect(p.plan, '# Plan\n1. A');
       pendings.respondPermission(p.requestId, allow: true);
+      await waitFor(() => term.sent.isNotEmpty);
       await settle();
       expect(term.sent, [
         ['2'],
@@ -313,7 +324,7 @@ void main() {
           HookEvent(
             name: 'PreToolUse',
             sessionId: 's1',
-            paneId: 'w1:p1',
+            paneId: 't1',
             toolName: 'ExitPlanMode',
             toolUseId: 'tu-plan',
             toolInput: const {'plan': '# Plan'},
@@ -335,6 +346,11 @@ void main() {
         permission(tool: 'ExitPlanMode', input: {'plan': '# Plan'}),
       );
       final p = await waitPending();
+      term.nextScreens.add(
+        fixture('plan')
+            .replaceFirst('❯ 1.', '  1.')
+            .replaceFirst('  3. Tell Claude', '❯ 3. Tell Claude'),
+      );
       pendings.respondPermission(
         p.requestId,
         allow: false,
@@ -344,7 +360,6 @@ void main() {
       expect(term.sent, [
         ['3'],
         'Cambia el paso 1',
-        ['Enter'],
       ]);
     });
 
@@ -369,14 +384,13 @@ void main() {
     HookEvent fromAgent(String cmd) => HookEvent(
       name: 'PermissionRequest',
       sessionId: 's1',
-      paneId: 'w1:p1',
+      paneId: 't1',
       toolName: 'Bash',
       toolInput: {'command': cmd},
       agentId: 'a1',
     );
 
-    HookEvent stop() =>
-        HookEvent(name: 'Stop', sessionId: 's1', paneId: 'w1:p1');
+    HookEvent stop() => HookEvent(name: 'Stop', sessionId: 's1', paneId: 't1');
 
     test('el fixture real se reconoce como diálogo de permiso', () {
       final screen = fixture('permiso_subagente');
@@ -637,6 +651,41 @@ void main() {
         dialogIsFor(pending({'command': 'touch prueba.txt'}, 'Bash'), screen),
         isFalse,
       );
+    });
+  });
+
+  group('respuesta que no llega', () {
+    test('con el diálogo aún abierto se vuelve a ofrecer', () async {
+      router.onEvent(permission());
+      final p = await waitPending();
+      term.failWith = HerdrException('unavailable', 'sin respuesta');
+      pendings.respondPermission(p.requestId, allow: true);
+      expect((await waitPending()).requestId, p.requestId);
+      var item = store.itemsOf('s1').whereType<PermissionItem>().single;
+      expect(item.resolution, isNull);
+      expect(store.info('s1')!.status, SessionStatus.blocked);
+
+      term.failWith = null;
+      pendings.respondPermission(p.requestId, allow: true);
+      await waitFor(() => term.sent.isNotEmpty);
+      await settle();
+      expect(term.sent, [
+        ['1'],
+      ]);
+      item = store.itemsOf('s1').whereType<PermissionItem>().single;
+      expect(item.resolution, Resolution.allowed);
+    });
+
+    test('sin diálogo, la tarjeta queda como liberada', () async {
+      router.onEvent(permission());
+      final p = await waitPending();
+      term.onQuiet = () => term.screen = '❯ ';
+      pendings.respondPermission(p.requestId, allow: true);
+      await settle();
+      expect(pendings.byId(p.requestId), isNull);
+      final item = store.itemsOf('s1').whereType<PermissionItem>().single;
+      expect(item.resolution, Resolution.released);
+      expect(term.sent, isEmpty);
     });
   });
 }

@@ -246,4 +246,32 @@ void main() {
     expect(store.has('s'), isTrue);
     expect(store.has('h1'), isFalse);
   });
+
+  test('con el registro, un pane es solo de la sesión nueva', () {
+    store.upsertSession('vieja', fromHerdr: true, paneId: 't1');
+    events.clear();
+    final out = store.upsertSession('nueva', fromHerdr: true, paneId: 't1');
+    expect(out, ['vieja']);
+    expect(store.has('vieja'), isFalse);
+    expect(store.sessionIdForPane('t1'), 'nueva');
+    expect(events.whereType<SessionRemoved>().single.sessionId, 'vieja');
+  });
+
+  test('un hook no quita el pane a otra sesión', () {
+    store.upsertSession('a', paneId: 't1');
+    expect(store.upsertSession('b', paneId: 't1'), isEmpty);
+    expect(store.sessionIdForPane('t1'), 'a');
+    expect(store.info('b')!.paneId, isNull);
+  });
+
+  test('lo que llega a una sesión idle queda visto; en un turno no', () {
+    store.setHerdrStatus('s', SessionStatus.idle);
+    store.ingest('s', text('a'));
+    expect(store.info('s')!.seenSeq, 1);
+    store.setStatus('s', SessionStatus.working);
+    store.ingest('s', text('b'));
+    store.setStatus('s', SessionStatus.blocked);
+    store.ingest('s', text('c'));
+    expect(store.info('s')!.seenSeq, 1);
+  });
 }

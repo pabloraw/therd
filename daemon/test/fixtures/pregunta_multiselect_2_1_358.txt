@@ -1,0 +1,20 @@
+
+✻ Baked for 3s · done 0:34
+
+❯ Usa AskUserQuestion con UNA pregunta multiSelect true: "¿Qué frutas?" con opciones Pera, Uva y Kiwi. Luego repite
+  literalmente mi respuesta.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Frutas
+
+  ¿Qué frutas?
+  ❯ 1. [ ] Pera
+           Elegir pera
+    2. [ ] Uva
+           Elegir uva
+    3. [ ] Kiwi
+           Elegir kiwi
+    4. [ ] Type something else
+       Submit
+
+  ↑/↓ to navigate · space to toggle · esc to cancel
