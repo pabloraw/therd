@@ -252,6 +252,9 @@ class Daemon {
   Future<void> _refreshAgentsOnce() async {
     if (_stopped) return;
     final since = _sinceList = <String, SessionStatus>{};
+    // Se apuntan antes de pedir la lista: una terminal que nazca mientras
+    // tanto no saldría en ella y parecería muerta.
+    final hookPanes = store.hookPanes;
     final List<HerdrAgent> agents;
     try {
       agents = await herdr.agentList();
@@ -291,6 +294,17 @@ class Daemon {
           unregistered.add(a.paneId);
           live.add(known);
         }
+        // Sesión que solo se conoce por sus hooks: su space sale de aquí.
+        if (known != null) {
+          final tab = tabs[a.tabId];
+          store.upsertSession(
+            known,
+            workspaceId: a.workspaceId,
+            tabId: a.tabId,
+            tabLabel: tab?.label,
+            tabNumber: tab?.number,
+          );
+        }
         continue;
       }
       final sid = a.sessionId!;
@@ -328,6 +342,10 @@ class Daemon {
     _sinceList = null;
     _unregistered = unregistered;
     store.pruneHerdrSessions(live).forEach(_forget);
+    final panes = {for (final a in agents) a.paneId};
+    hookPanes.forEach((sid, pane) {
+      if (!panes.contains(pane)) store.dropPane(sid, pane);
+    });
 
     if (spaces == null) return;
     try {

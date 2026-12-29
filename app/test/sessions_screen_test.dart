@@ -120,6 +120,46 @@ void main() {
     expect(find.text('No hay sesiones sin leer.'), findsOneWidget);
   });
 
+  testWidgets('«Sin espacio» antes de «Fuera de herdr»', (tester) async {
+    await pumpList(
+      tester,
+      workspaces: const [
+        WorkspaceInfo(workspaceId: 'w1', number: 1, label: 'app'),
+      ],
+      sessions: const [
+        SessionInfo(sessionId: 'x', title: 'Externa'),
+        SessionInfo(
+          sessionId: 's',
+          paneId: 't34',
+          workspaceId: '',
+          title: 'Suelta',
+        ),
+        SessionInfo(
+          sessionId: 'a',
+          paneId: 't1',
+          workspaceId: 'w1',
+          title: 'Normal',
+        ),
+      ],
+    );
+    final order = [
+      'app',
+      'Normal',
+      'Sin espacio',
+      'Suelta',
+      'Fuera de herdr',
+      'Externa',
+    ];
+    final tops = [for (final t in order) tester.getTopLeft(find.text(t)).dy];
+    expect(tops, [...tops]..sort());
+
+    // Con terminal se puede cerrar desde el móvil; sin ella, no.
+    await tester.longPress(find.text('Suelta'));
+    await tester.pumpAndSettle();
+    expect(find.text('Cerrar sesión'), findsOneWidget);
+    expect(find.text('Nueva sesión aquí'), findsNothing);
+  });
+
   testWidgets('rosco de contexto solo en las sesiones con dato', (
     tester,
   ) async {

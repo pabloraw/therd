@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:test/test.dart';
@@ -198,6 +199,148 @@ void main() {
     daemon.store.upsertSession('hijo', paneId: 't1');
     expect(daemon.store.sessionIdForPane('t1'), 's1');
     expect(daemon.store.info('hijo')!.paneId, isNull);
+  });
+
+  group('sin space y fuera de herdr', () {
+    Future<void> hook(
+      String name,
+      String sessionId, {
+      String terminal = '',
+      Map<String, dynamic> body = const {},
+    }) async {
+      final client = HttpClient();
+      final req = await client.postUrl(
+        Uri.parse('http://127.0.0.1:${daemon.hookServer.port}/hook'),
+      );
+      req.headers
+        ..contentType = ContentType.json
+        ..set('authorization', 'Bearer t')
+        ..set('x-hc-terminal', terminal);
+      req.write(
+        jsonEncode({'hook_event_name': name, 'session_id': sessionId, ...body}),
+      );
+      expect((await req.close()).statusCode, 204);
+      client.close();
+    }
+
+    /// App conectada; devuelve el WebSocket y lo que va llegando.
+    Future<(WebSocket, List<Message>)> app() async {
+      final ws = await WebSocket.connect(
+        'ws://127.0.0.1:${daemon.appServer.port}/?token=t',
+      );
+      final got = <Message>[];
+      ws.listen((d) => got.add(decodeMessage(d as String)));
+      await waitFor(() => got.isNotEmpty, what: 'hello');
+      return (ws, got);
+    }
+
+    test('la app recibe terminal sin space, o ninguna terminal', () async {
+      terminal('t34', 11, 'suelta', workspace: null, tab: null);
+      await daemon.start();
+      await hook('SessionStart', 'fuera', body: {'cwd': '/otra'});
+      await waitFor(() => daemon.store.has('fuera'));
+      await daemon.refreshAgents();
+
+      final (ws, got) = await app();
+      final by = {
+        for (final s in (got.first as HelloMessage).sessions) s.sessionId: s,
+      };
+      expect((by['suelta']!.paneId, by['suelta']!.workspaceId), ('t34', ''));
+      expect((by['fuera']!.paneId, by['fuera']!.workspaceId), (null, null));
+
+      // A la suelta se le escribe; a la de fuera, no.
+      ws.add(const PromptMessage(sessionId: 'suelta', text: 'hola').encode());
+      await waitFor(() => fake.methods.contains('terminal.send'));
+      expect(fake.paramsOf('terminal.send').single, {
+        'terminal': 't34',
+        'text': 'hola',
+      });
+      ws.add(const PromptMessage(sessionId: 'fuera', text: 'hola').encode());
+      await waitFor(() => got.any((m) => m is ErrorMessage));
+      expect(fake.paramsOf('terminal.send'), hasLength(1));
+      await ws.close();
+    });
+
+    test('un diálogo de una sesión sin space se contesta', () async {
+      terminal('t34', 11, 'suelta', workspace: null, tab: null);
+      fake.screens['t34'] = File(
+        'test/fixtures/permiso_bash.txt',
+      ).readAsStringSync();
+      final keys = <Object?>[];
+      fake.handlers['terminal.keys'] = (req) {
+        final k = (req['params'] as Map)['keys'] as List;
+        if (k.isNotEmpty) {
+          keys.add([(req['params'] as Map)['terminal'], ...k]);
+          fake.screens['t34'] = '';
+        }
+        return {'result': <String, dynamic>{}};
+      };
+      await daemon.start();
+      await hook(
+        'PermissionRequest',
+        'suelta',
+        terminal: 't34',
+        body: {
+          'tool_name': 'Bash',
+          'tool_input': {'command': 'touch prueba.txt'},
+        },
+      );
+      await waitFor(() => daemon.pendings.forSession('suelta').isNotEmpty);
+
+      final (ws, got) = await app();
+      ws.add(const SubscribeMessage(sessionId: 'suelta').encode());
+      await waitFor(() => got.any((m) => m is BacklogMessage));
+      final p = got.whereType<BacklogMessage>().single.pending.single;
+      ws.add(PermissionMessage(requestId: p.requestId, allow: true).encode());
+      await waitFor(() => keys.isNotEmpty);
+      expect(keys, [
+        ['t34', '1'],
+      ]);
+      await ws.close();
+    });
+
+    test('la terminal de un hook no vale si herdr-core no la tiene', () async {
+      terminal('t2', 12, null, status: null, workspace: 'sp2');
+      await daemon.start();
+      await hook('SessionStart', 'huérfana', terminal: 't9');
+      await hook('SessionStart', 'viva', terminal: 't2');
+      await waitFor(() => daemon.store.has('viva'));
+      expect(daemon.store.info('huérfana')!.paneId, 't9');
+
+      await daemon.refreshAgents();
+      expect(daemon.store.info('huérfana')!.paneId, isNull);
+      final viva = daemon.store.info('viva')!;
+      expect((viva.paneId, viva.workspaceId), ('t2', 'sp2'));
+
+      // Sus hooks la siguen mandando.
+      await hook('Stop', 'huérfana', terminal: 't9');
+      await waitFor(
+        () => daemon.store.info('huérfana')!.status == SessionStatus.idle,
+      );
+      expect(daemon.store.info('huérfana')!.paneId, isNull);
+
+      // Si Claude aparece de verdad en ella, manda el registro.
+      terminal('t9', 19, 'huérfana', workspace: null);
+      await daemon.refreshAgents();
+      expect(daemon.store.info('huérfana')!.paneId, 't9');
+    });
+
+    test(
+      'una terminal nacida durante el refresco no se da por muerta',
+      () async {
+        await daemon.start();
+        final held = Completer<void>();
+        sessions.hold = held.future;
+        fake.requests.clear();
+        final refresh = daemon.refreshAgents();
+        await waitFor(() => fake.methods.contains('terminal.list'));
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        daemon.store.upsertSession('nueva', paneId: 't5');
+        held.complete();
+        await refresh;
+        expect(daemon.store.info('nueva')!.paneId, 't5');
+      },
+    );
   });
 
   test('lo visto sigue al estado, sin marcar un turno en curso', () async {

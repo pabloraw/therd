@@ -144,6 +144,9 @@ class _State {
   String? herdrTitle;
   String? aiTitle;
   bool inHerdr = false;
+
+  /// Terminal que dijo un hook y que herdr-core no tiene (ver [dropPane]).
+  String? deadPane;
   String? transcriptPath;
   final List<ChatItem> items = [];
   final Map<String, ChatItem> byId = {};
@@ -249,6 +252,9 @@ class SessionStore {
     int? tabNumber,
   }) {
     final displaced = <String>[];
+    if (fromHerdr != true && paneId == _sessions[sessionId]?.deadPane) {
+      paneId = null;
+    }
     if (paneId != null) {
       final others = [
         for (final o in _sessions.values)
@@ -274,7 +280,10 @@ class SessionStore {
     }
     final before = s.info;
     if (herdrTitle != null) s.herdrTitle = herdrTitle;
-    if (fromHerdr == true) s.inHerdr = true;
+    if (fromHerdr == true) {
+      s.inHerdr = true;
+      s.deadPane = null;
+    }
     if (transcriptPath != null) s.transcriptPath = transcriptPath;
     var info = s.info.copyWith(
       paneId: paneId,
@@ -310,6 +319,34 @@ class SessionStore {
     }
     if (structural) _events.add(const SessionsChanged());
     return displaced;
+  }
+
+  /// Terminal de cada sesión que solo se conoce por la cabecera de sus hooks.
+  Map<String, String> get hookPanes => {
+    for (final s in _sessions.values)
+      if (!s.inHerdr) s.info.sessionId: ?s.info.paneId,
+  };
+
+  /// Quita a [sessionId] la terminal [paneId], que herdr-core no tiene: un
+  /// programa que sobrevive a su terminal sigue heredando `HC_TERMINAL_ID`.
+  /// Los hooks siguientes la repetirán y no se les hace caso.
+  void dropPane(String sessionId, String paneId) {
+    final s = _sessions[sessionId];
+    if (s == null || s.inHerdr || s.info.paneId != paneId) return;
+    s.deadPane = paneId;
+    // `copyWith` no puede poner null.
+    s.info = SessionInfo.fromJson({
+      ...s.info.toJson(),
+      for (final k in const [
+        'paneId',
+        'workspaceId',
+        'tabId',
+        'tabLabel',
+        'tabNumber',
+      ])
+        k: null,
+    });
+    _events.add(const SessionsChanged());
   }
 
   void setStatus(String sessionId, SessionStatus status) {

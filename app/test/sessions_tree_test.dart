@@ -7,10 +7,12 @@ import 'package:therd_protocol/protocol.dart';
 SessionInfo ses(
   String id,
   String? ws, {
+  String? pane,
   int seq = 0,
   SessionStatus st = SessionStatus.idle,
 }) => SessionInfo(
   sessionId: id,
+  paneId: pane,
   workspaceId: ws,
   title: id,
   lastSeq: seq,
@@ -40,6 +42,32 @@ void main() {
     expect([for (final n in tree) n.workspace?.label], ['home', 'app', null]);
     expect(tree[1].children.single.workspace!.label, 'Umbrales');
     expect(tree.last.sessions.single.sessionId, 'x');
+  });
+
+  test('sin espacio y fuera de herdr van aparte y al final', () {
+    const ws = [WorkspaceInfo(workspaceId: 'w1', number: 1, label: 'home')];
+    final tree = buildTree(ws, [
+      ses('fuera', null),
+      // Sin etiqueta herdr.space el daemon manda '' (una sesión de `hc run`).
+      ses('suelta', '', pane: 't34'),
+      ses('a', 'w1', pane: 't1'),
+      // Recién vista por un hook, o de un space que ya no está.
+      ses('nueva', null, pane: 't2'),
+      ses('huérfana', 'w?', pane: 't3'),
+    ]);
+    expect(
+      [for (final n in tree) n.label],
+      ['home', 'Sin espacio', 'Fuera de herdr'],
+    );
+    expect(
+      [for (final s in tree[1].sessions) s.sessionId],
+      ['suelta', 'nueva', 'huérfana'],
+    );
+    expect(tree[2].sessions.single.sessionId, 'fuera');
+
+    // Los grupos vacíos no salen.
+    final solo = buildTree(ws, [ses('suelta', '', pane: 't34')]);
+    expect([for (final n in solo) n.label], ['Sin espacio']);
   });
 
   test('sin leer: lo nuevo para el móvil cuenta como leído y luego avanza', () {

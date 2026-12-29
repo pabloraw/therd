@@ -94,7 +94,8 @@ Las sombras solo marcan lo que flota sobre la conversación: la hoja de pendient
 - **Cabecera de space:** su nombre (o el del repo) en 13 px, peso 600, color `muted`. No se toca y no lleva punto ni rama.
 - **Fila de sesión:** punto de estado, título en una línea y, debajo, icono de rama + rama en Geist Mono 12 px. Sin etiquetas «Esperando» o «Sin leer»: el estado lo dice el punto.
 - **Worktree:** sus tabs van sangradas 30 px con una línea vertical fina; el subtítulo es solo su rama. Todas las filas tienen el mismo tamaño.
-- **Fuera de herdr:** última sección, con anillo gris para el estado desconocido.
+- **Sin espacio:** penúltima sección, con las sesiones que tienen terminal en herdr-core pero ningún space (p. ej. abiertas con `hc run`). Se usan igual que las demás; al no haber space, su cabecera y sus filas no ofrecen abrir otra sesión.
+- **Fuera de herdr:** última sección, solo para sesiones sin terminal en herdr-core, a las que no se puede escribir. Con anillo gris para el estado desconocido.
 - **Filtros:** barra inferior con «Todas», «Te esperan N» y «Sin leer N»; el activo lleva fondo `cont`. Filtrar mantiene las cabeceras y oculta los grupos vacíos.
 - **Logo con punto resumen:** el logo «th_» lleva un punto con el estado más urgente (esperando > sin leer > trabajando > leído > desconocido).
 

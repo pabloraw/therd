@@ -42,6 +42,14 @@ hooks la mandan además en la cabecera `X-Hc-Terminal`.
 etiquetas `herdr.space` y `herdr.tab` de cada terminal. El documento no tiene esquema publicado:
 lo que no se entiende se omite.
 
+**Sin space y fuera de herdr-core.** Son dos casos distintos, y la app los separa con `paneId`:
+- Con `paneId` y `workspaceId` vacío, la sesión tiene terminal pero no la etiqueta `herdr.space`
+  (p. ej. si se abrió con `hc run`). Sale en «Sin espacio» y se le escribe y se le contestan
+  diálogos como a las demás, porque todo va por la terminal.
+- Sin `paneId` no hay terminal en la que escribir: sale en «Fuera de herdr». Si un hook manda una
+  terminal que herdr-core no tiene (un programa que sobrevive a la suya hereda
+  `HC_TERMINAL_ID`), el refresco la descarta.
+
 **Abrir desde el móvil.** Una sesión nueva es `terminal.run` de `claude` en una tab nueva del
 space, sin robar el foco en el PC; al salir Claude queda la shell. Los worktrees se crean y se
 quitan con git (`worktrees.dart`), en la carpeta de worktrees de herdr-app (por defecto

@@ -26,15 +26,24 @@ String sessionTitle(SessionInfo s) =>
 
 /// Nodo del árbol de la barra: un workspace de herdr (checkout principal o
 /// worktree) con sus sesiones y, si es principal, sus worktrees anidados.
-/// [workspace] null agrupa las sesiones que no están en ningún workspace.
+/// Con [workspace] null agrupa las sesiones que no están en ninguno:
+/// [inHerdr] separa las que sí tienen terminal en herdr-core (p. ej. abiertas
+/// con `hc run`), a las que se puede escribir, de las que no.
 class WorkspaceNode {
-  WorkspaceNode(this.workspace);
+  WorkspaceNode(WorkspaceInfo this.workspace) : inHerdr = true;
+  WorkspaceNode.loose({required this.inHerdr}) : workspace = null;
   final WorkspaceInfo? workspace;
+  final bool inHerdr;
   final sessions = <SessionInfo>[];
   final children = <WorkspaceNode>[];
 
   bool get hasSessions =>
       sessions.isNotEmpty || children.any((c) => c.hasSessions);
+
+  String get label => switch (workspace) {
+    final ws? => workspaceLabel(ws),
+    null => inHerdr ? 'Sin espacio' : 'Fuera de herdr',
+  };
 
   Iterable<SessionInfo> get allSessions sync* {
     yield* sessions;
@@ -45,15 +54,18 @@ class WorkspaceNode {
 }
 
 /// Árbol como la barra de herdr: workspaces en su orden, worktrees bajo su
-/// checkout principal y solo los que tienen alguna sesión de Claude.
+/// checkout principal y solo los que tienen alguna sesión de Claude. Al final,
+/// las que no están en ningún workspace y, después, las de fuera de herdr.
 List<WorkspaceNode> buildTree(
   List<WorkspaceInfo> workspaces,
   List<SessionInfo> sessions,
 ) {
   final nodes = {for (final w in workspaces) w.workspaceId: WorkspaceNode(w)};
-  final loose = WorkspaceNode(null);
+  final noSpace = WorkspaceNode.loose(inHerdr: true);
+  final outside = WorkspaceNode.loose(inHerdr: false);
   for (final s in sessions) {
-    (nodes[s.workspaceId] ?? loose).sessions.add(s);
+    final node = nodes[s.workspaceId] ?? (s.paneId == null ? outside : noSpace);
+    node.sessions.add(s);
   }
   final roots = <WorkspaceNode>[];
   final sorted = [...workspaces]..sort((a, b) => a.number.compareTo(b.number));
@@ -68,7 +80,8 @@ List<WorkspaceNode> buildTree(
   return [
     for (final r in roots)
       if (r.hasSessions) r,
-    if (loose.sessions.isNotEmpty) loose,
+    if (noSpace.hasSessions) noSpace,
+    if (outside.hasSessions) outside,
   ];
 }
 
@@ -548,11 +561,10 @@ class SectionHeader extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final ws = node.workspace;
-    final label = ws == null ? 'Fuera de herdr' : workspaceLabel(ws);
     final text = Padding(
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
       child: Text(
-        label,
+        node.label,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
         style: TextStyle(
